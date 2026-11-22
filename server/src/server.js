@@ -1,8 +1,10 @@
+import http from 'http';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import createApp from './app.js';
 import { pool } from './config/db.js';
+import { initSocketServer, closeSocketServer } from './sockets/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,8 +12,12 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const PORT = Number(process.env.PORT) || 5000;
 const app = createApp();
+const httpServer = http.createServer(app);
 
-const server = app.listen(PORT, async () => {
+// Initialize single-server Socket.IO attached directly to the existing Express HTTP server
+initSocketServer(httpServer);
+
+const server = httpServer.listen(PORT, async () => {
   console.log(`Chess Tournament API server running on http://localhost:${PORT}`);
   try {
     const host = process.env.DB_HOST || '127.0.0.1';
@@ -55,6 +61,13 @@ purgeInterval.unref();
 const shutdown = async () => {
   clearInterval(purgeInterval);
   console.log('\nShutting down server gracefully...');
+
+  try {
+    await closeSocketServer();
+  } catch (socketErr) {
+    console.warn('Warning during Socket.IO shutdown:', socketErr.message);
+  }
+
   server.close(async () => {
     try {
       await pool.end();
