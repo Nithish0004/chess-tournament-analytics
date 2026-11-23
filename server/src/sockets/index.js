@@ -8,6 +8,10 @@ let ioInstance = null;
 /**
  * Initialize Socket.IO server attached directly to the existing Express HTTP server.
  *
+ * Enforces dual-layer CORS & WebSocket Handshake Origin verification:
+ * - CORS options enforce allowed origins on HTTP polling transports.
+ * - allowRequest enforces allowed origins on both WebSocket upgrades and polling handshakes.
+ *
  * @param {import('http').Server} httpServer - Existing Node.js HTTP server instance
  * @returns {SocketIOServer} - The configured Socket.IO server
  */
@@ -16,20 +20,28 @@ export function initSocketServer(httpServer) {
     return ioInstance;
   }
 
-  // Define allowed CORS origins strictly matching existing express security configuration
+  // Allowed origin strictly matching existing express security configuration
   const allowedOrigin = env.CLIENT_URL || 'http://localhost:3000';
 
   ioInstance = new SocketIOServer(httpServer, {
     cors: {
       origin: (origin, callback) => {
-        // Allow requests with no origin (e.g. mobile apps, curl, or server-to-server) or matching CLIENT_URL
         if (!origin || origin === allowedOrigin) {
           return callback(null, true);
         }
-        return callback(new Error(`CORS_NOT_ALLOWED: Origin ${origin} is not authorized`), false);
+        return callback(new Error(`CORS_NOT_ALLOWED: Origin '${origin}' is not authorized`), false);
       },
       methods: ['GET', 'POST'],
       credentials: true,
+    },
+    // Transport-level handshake origin verification for WebSocket upgrades
+    allowRequest: (req, callback) => {
+      const origin = req.headers.origin;
+      if (origin && origin !== allowedOrigin) {
+        console.warn(`[SOCKET_ORIGIN_REJECTED] Handshake rejected for unauthorized origin: ${origin}`);
+        return callback(new Error(`ORIGIN_REJECTED: Origin '${origin}' is not authorized`), false);
+      }
+      return callback(null, true);
     },
     transports: ['websocket', 'polling'],
     pingTimeout: 20000,
@@ -43,7 +55,7 @@ export function initSocketServer(httpServer) {
   // Register event routers and handlers
   setupSocketHandlers(ioInstance);
 
-  console.log(`[SOCKET] Socket.IO initialized on existing HTTP server (Allowed Origin: ${allowedOrigin})`);
+  console.log(`[SOCKET] Socket.IO initialized on existing HTTP server (Enforced Origin: ${allowedOrigin})`);
   return ioInstance;
 }
 

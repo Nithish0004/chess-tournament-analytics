@@ -1,4 +1,5 @@
 import { SOCKET_EVENTS } from './events.js';
+import { pool } from '../config/db.js';
 
 /**
  * Socket rate limiter: sliding window counter per socket ID.
@@ -60,6 +61,78 @@ export const makeErrorAck = (code, message) => ({
 });
 
 /**
+ * Revalidates user authorization and status directly against MySQL before sensitive operations.
+ * If user has been suspended, deleted, or unverified since connection, terminates socket session.
+ *
+ * @param {import('socket.io').Socket} socket
+ * @returns {Promise<{ authorized: boolean, code?: string, user?: object }>}
+ */
+export async function revalidateUserAuthorization(socket) {
+  const userId = socket.data?.user?.userId;
+  if (!userId) {
+    return { authorized: false, code: 'UNAUTHORIZED' };
+  }
+
+  try {
+    const [rows] = await pool.query(
+      `SELECT user_id, email, role, status, approval_status, player_id
+       FROM app_user
+       WHERE user_id = ?`,
+      [userId]
+    );
+
+    if (rows.length === 0) {
+      console.warn(`[SOCKET_REVOCATION] User ${userId} no longer exists in app_user. Forcing disconnect.`);
+      socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, {
+        code: 'ACCOUNT_NOT_FOUND',
+        message: 'Account record no longer exists. Session terminated.',
+      });
+      socket.disconnect(true);
+      return { authorized: false, code: 'ACCOUNT_NOT_FOUND' };
+    }
+
+    const current = rows[0];
+
+    // Status revalidation: Immediately eject suspended or pending accounts
+    if (current.status !== 'ACTIVE') {
+      console.warn(`[SOCKET_REVOCATION] User ${userId} is now ${current.status}. Forcing disconnect.`);
+      socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, {
+        code: `ACCOUNT_${current.status}`,
+        message: `Account is ${current.status.toLowerCase().replace('_', ' ')}. Session terminated.`,
+      });
+      socket.disconnect(true);
+      return { authorized: false, code: `ACCOUNT_${current.status}` };
+    }
+
+    // Role revalidation: If role was revoked or changed
+    if (current.role !== socket.data.user.role) {
+      console.warn(`[SOCKET_REVOCATION] User ${userId} role changed from ${socket.data.user.role} to ${current.role}. Forcing disconnect.`);
+      socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, {
+        code: 'ROLE_REVOKED',
+        message: 'Account role permissions have changed. Please log in again.',
+      });
+      socket.disconnect(true);
+      return { authorized: false, code: 'ROLE_REVOKED' };
+    }
+
+    // Synchronize latest approval status and player eligibility
+    socket.data.user.approvalStatus = current.approval_status;
+    socket.data.user.playerId = current.player_id ? Number(current.player_id) : null;
+    socket.data.user.isApprovedPlayer = Boolean(
+      current.player_id &&
+      current.role === 'PLAYER' &&
+      current.status === 'ACTIVE' &&
+      current.approval_status === 'APPROVED'
+    );
+
+    return { authorized: true, user: socket.data.user };
+  } catch (err) {
+    console.error(`[SOCKET_REVALIDATE_ERROR] Failed to revalidate user ${userId}:`, err.message);
+    return { authorized: false, code: 'DATABASE_ERROR' };
+  }
+}
+
+/**
  * Setup lifecycle event listeners on authenticated socket connections
  */
 export function setupSocketHandlers(io) {
@@ -71,12 +144,32 @@ export function setupSocketHandlers(io) {
       `[SOCKET] Authenticated connection established: socketId=${socket.id}, userId=${user.userId}, role=${user.role}, playerId=${user.playerId ?? 'none'}`
     );
 
+    // Enforce JWT expiration during the active socket session
+    let expiryTimer = null;
+    if (user.tokenExp) {
+      const msUntilExpiry = (user.tokenExp * 1000) - Date.now();
+      if (msUntilExpiry > 0) {
+        expiryTimer = setTimeout(() => {
+          console.log(`[SOCKET_SESSION_EXPIRED] Disconnecting socket ${socket.id} (user ${user.userId}) due to token expiration.`);
+          socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, {
+            code: 'SESSION_EXPIRED',
+            message: 'Your authentication session has expired. Please log in again.',
+          });
+          socket.disconnect(true);
+        }, msUntilExpiry);
+      } else {
+        // Token already expired
+        socket.disconnect(true);
+        return;
+      }
+    }
+
     // Initial connection confirmation event
     socket.emit(SOCKET_EVENTS.SERVER.AUTH_SUCCESS, {
       userId: user.userId,
       role: user.role,
       playerId: user.playerId,
-      isPlayer: user.isPlayer,
+      isApprovedPlayer: user.isApprovedPlayer,
       connectedAt: Date.now(),
     });
 
@@ -101,12 +194,20 @@ export function setupSocketHandlers(io) {
           userId: user.userId,
           role: user.role,
           playerId: user.playerId,
-          isPlayer: user.isPlayer,
+          isApprovedPlayer: user.isApprovedPlayer,
         },
       });
 
       socket.emit(SOCKET_EVENTS.SERVER.SYSTEM_PONG, response);
       if (typeof callback === 'function') callback(response);
+    });
+
+    /**
+     * Explicit Logout / Session Termination
+     */
+    socket.on('auth:logout', () => {
+      console.log(`[SOCKET] User ${user.userId} requested logout. Closing socket ${socket.id}.`);
+      socket.disconnect(true);
     });
 
     /**
@@ -125,10 +226,26 @@ export function setupSocketHandlers(io) {
     ];
 
     gameplayEvents.forEach((eventName) => {
-      socket.on(eventName, (_payload, callback) => {
+      socket.on(eventName, async (_payload, callback) => {
         if (!rateLimiter.isAllowed(socket.id)) {
           const errRes = makeErrorAck('RATE_LIMIT_EXCEEDED', 'Too many requests');
           if (typeof callback === 'function') callback(errRes);
+          return;
+        }
+
+        // Revalidate authorization before any sensitive operation
+        const authCheck = await revalidateUserAuthorization(socket);
+        if (!authCheck.authorized) {
+          const errRes = makeErrorAck(authCheck.code || 'UNAUTHORIZED', 'Authorization revalidation failed.');
+          if (typeof callback === 'function') callback(errRes);
+          return;
+        }
+
+        // If player gameplay action is attempted by unapproved player:
+        if (user.role === 'PLAYER' && !socket.data.user.isApprovedPlayer) {
+          const unapprovedRes = makeErrorAck('APPROVAL_REQUIRED', 'Player account is pending administrator approval.');
+          socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, unapprovedRes.error);
+          if (typeof callback === 'function') callback(unapprovedRes);
           return;
         }
 
@@ -148,6 +265,10 @@ export function setupSocketHandlers(io) {
      * Disconnect handler
      */
     socket.on('disconnect', (reason) => {
+      if (expiryTimer) {
+        clearTimeout(expiryTimer);
+        expiryTimer = null;
+      }
       rateLimiter.cleanup(socket.id);
       console.log(
         `[SOCKET] Disconnected: socketId=${socket.id}, userId=${user.userId}, reason=${reason}`

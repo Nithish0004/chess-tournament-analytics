@@ -2,18 +2,13 @@ import { pool } from '../config/db.js';
 import { logAudit } from '../utils/auditLogger.js';
 
 /**
- * In-memory synchronization lock queue to serialize result recording by game_id
- */
-const syncLocks = new Set();
-
-/**
  * Online Chess Persistence Service
  *
  * Implements strict, parameterized, secure MySQL data-access methods for:
  * - online_room
  * - online_match
  * - chess_move
- * - official tournament fixtures & result synchronization
+ * - official tournament fixtures & multi-process safe result synchronization
  */
 
 /**
@@ -368,15 +363,21 @@ export async function persistMoveTransaction(params) {
 }
 
 /**
- * 10. Tournament Result Synchronization Interface
+ * 10. Database-Backed Tournament Result Synchronization Interface
+ *
+ * Uses MySQL Advisory Locks (GET_LOCK/RELEASE_LOCK) on a dedicated pooled connection
+ * to guarantee strict serialization across multiple server processes.
  *
  * Implements the mandatory 10-step synchronization design:
- * - Checks existing official result.
- * - Detects conflicts without silently overwriting.
- * - Calls stored procedure CALL record_result() (only outside dryRun mode).
- * - Verifies verified database result before setting result_synced = TRUE.
+ * 1. Checks match and official room eligibility.
+ * 2. Serializes synchronization attempts per official game_id via MySQL advisory lock.
+ * 3. Re-checks result table AFTER lock acquisition.
+ * 4. Detects conflicts without silently overwriting (logs audit conflict).
+ * 5. Calls stored procedure CALL record_result() (only outside dryRun mode).
+ * 6. Verifies verified database result before setting result_synced = TRUE.
+ * 7. Reliably releases lock and connection in nested try/finally blocks.
  *
- * NOTE: dryRun defaults to true in Phase 2 to guarantee zero execution against live tournament data.
+ * NOTE: dryRun defaults to true in Phase 2/2.1 to guarantee zero execution against live tournament data.
  *
  * @param {number|string} matchId
  * @param {object} [options]
@@ -431,49 +432,91 @@ export async function syncTournamentResult(matchId, { dryRun = true } = {}) {
   }
 
   const gameId = match.game_id;
+  const lockName = `chesstourn_sync_game_${gameId}`;
 
-  // 2. Serialize synchronization attempts for this game_id
-  if (syncLocks.has(gameId)) {
-    return {
-      success: false,
-      synced: false,
-      message: 'Synchronization already in progress for this game_id.',
-    };
-  }
-  syncLocks.add(gameId);
-
+  // 2. Multi-Process Safe Synchronization via MySQL Advisory Lock
+  const conn = await pool.getConnection();
   try {
-    // 3. Check whether an official result already exists in the result table
-    const [resRows] = await pool.query(
-      'SELECT game_id, outcome, is_upset, recorded_at FROM result WHERE game_id = ?',
-      [gameId]
-    );
+    const [lockRes] = await conn.query('SELECT GET_LOCK(?, 5) AS acquired', [lockName]);
+    if (lockRes[0]?.acquired !== 1) {
+      return {
+        success: false,
+        synced: false,
+        message: `LOCK_TIMEOUT: Could not acquire synchronization lock for game ${gameId}. Another process is synchronizing.`,
+      };
+    }
 
-    if (resRows.length > 0) {
-      const existing = resRows[0];
-      // Conflict check: never silently overwrite
-      if (existing.outcome !== match.outcome) {
-        await logAudit({
-          actor_user_id: 1, // System
-          action: 'RESULT_SYNC_CONFLICT',
-          entity: 'GAME',
-          entity_id: gameId,
-          details: {
-            match_id: match.match_id,
-            authoritative_online_outcome: match.outcome,
-            existing_official_outcome: existing.outcome,
-          },
-        });
+    try {
+      // 3. Re-check whether an official result already exists in the result table AFTER acquiring lock
+      const [resRows] = await conn.query(
+        'SELECT game_id, outcome, is_upset, recorded_at FROM result WHERE game_id = ?',
+        [gameId]
+      );
+
+      if (resRows.length > 0) {
+        const existing = resRows[0];
+        // Conflict check: never silently overwrite
+        if (existing.outcome !== match.outcome) {
+          await logAudit({
+            actor_user_id: 1, // System
+            action: 'RESULT_SYNC_CONFLICT',
+            entity: 'GAME',
+            entity_id: gameId,
+            details: {
+              match_id: match.match_id,
+              authoritative_online_outcome: match.outcome,
+              existing_official_outcome: existing.outcome,
+            },
+          });
+
+          return {
+            success: false,
+            synced: false,
+            message: `RESULT_CONFLICT: Existing official outcome (${existing.outcome}) conflicts with online match outcome (${match.outcome}). Manual arbiter review required.`,
+          };
+        }
+
+        // Existing matches authoritative outcome -> mark synced
+        await conn.query(
+          'UPDATE online_match SET result_synced = TRUE WHERE match_id = ?',
+          [match.match_id]
+        );
 
         return {
-          success: false,
-          synced: false,
-          message: `RESULT_CONFLICT: Existing official outcome (${existing.outcome}) conflicts with online match outcome (${match.outcome}). Manual arbiter review required.`,
+          success: true,
+          synced: true,
+          message: 'Official result verified matching; result_synced confirmed TRUE.',
         };
       }
 
-      // Existing matches authoritative outcome -> mark synced
-      await pool.query(
+      // If dryRun mode (Phase 2/2.1), do not execute record_result against database
+      if (dryRun) {
+        return {
+          success: true,
+          synced: false,
+          message: 'Dry run: Prepared CALL record_result invocation without execution.',
+        };
+      }
+
+      // 4. Execute the existing stored procedure (manages its own atomic transaction)
+      await conn.query('CALL record_result(?, ?)', [gameId, match.outcome]);
+
+      // 5. Verify the official result after execution
+      const [verifyRows] = await conn.query(
+        'SELECT game_id, outcome FROM result WHERE game_id = ?',
+        [gameId]
+      );
+
+      if (verifyRows.length === 0 || verifyRows[0].outcome !== match.outcome) {
+        return {
+          success: false,
+          synced: false,
+          message: 'VERIFICATION_FAILED: Official result could not be verified after procedure execution.',
+        };
+      }
+
+      // 6. Set result_synced = TRUE only after verification succeeds
+      await conn.query(
         'UPDATE online_match SET result_synced = TRUE WHERE match_id = ?',
         [match.match_id]
       );
@@ -481,49 +524,37 @@ export async function syncTournamentResult(matchId, { dryRun = true } = {}) {
       return {
         success: true,
         synced: true,
-        message: 'Official result verified matching; result_synced confirmed TRUE.',
+        message: 'Official tournament result recorded and verified successfully.',
       };
+    } finally {
+      // Always release advisory lock on the exact same connection
+      await conn.query('SELECT RELEASE_LOCK(?)', [lockName]);
     }
-
-    // If dryRun mode (Phase 2), do not execute record_result against database
-    if (dryRun) {
-      return {
-        success: true,
-        synced: false,
-        message: 'Dry run: Prepared CALL record_result invocation without execution.',
-      };
-    }
-
-    // 4. Execute the existing stored procedure (manages its own atomic transaction)
-    await pool.query('CALL record_result(?, ?)', [gameId, match.outcome]);
-
-    // 5. Verify the official result after execution
-    const [verifyRows] = await pool.query(
-      'SELECT game_id, outcome FROM result WHERE game_id = ?',
-      [gameId]
-    );
-
-    if (verifyRows.length === 0 || verifyRows[0].outcome !== match.outcome) {
-      return {
-        success: false,
-        synced: false,
-        message: 'VERIFICATION_FAILED: Official result could not be verified after procedure execution.',
-      };
-    }
-
-    // 6. Set result_synced = TRUE only after verification succeeds
-    await pool.query(
-      'UPDATE online_match SET result_synced = TRUE WHERE match_id = ?',
-      [match.match_id]
-    );
-
-    return {
-      success: true,
-      synced: true,
-      message: 'Official tournament result recorded and verified successfully.',
-    };
   } finally {
-    syncLocks.delete(gameId);
+    // Always release connection back to pool
+    conn.release();
+  }
+}
+
+/**
+ * Diagnostic helper to test advisory lock acquisition and release
+ */
+export async function testAdvisoryLock(lockKey = 'test_lock') {
+  const lockName = `chesstourn_diag_${lockKey}`;
+  const conn = await pool.getConnection();
+  try {
+    const [acq] = await conn.query('SELECT GET_LOCK(?, 2) AS acquired', [lockName]);
+    const acquired = acq[0]?.acquired === 1;
+
+    let released = false;
+    if (acquired) {
+      const [rel] = await conn.query('SELECT RELEASE_LOCK(?) AS released', [lockName]);
+      released = rel[0]?.released === 1;
+    }
+
+    return { acquired, released };
+  } finally {
+    conn.release();
   }
 }
 
@@ -538,4 +569,5 @@ export default {
   getPendingResultSyncMatches,
   persistMoveTransaction,
   syncTournamentResult,
+  testAdvisoryLock,
 };
