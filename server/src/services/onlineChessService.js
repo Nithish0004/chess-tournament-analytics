@@ -436,9 +436,14 @@ export async function syncTournamentResult(matchId, { dryRun = true } = {}) {
 
   // 2. Multi-Process Safe Synchronization via MySQL Advisory Lock
   const conn = await pool.getConnection();
+  let lockAcquired = false;
+  let lockReleased = false;
+
   try {
     const [lockRes] = await conn.query('SELECT GET_LOCK(?, 5) AS acquired', [lockName]);
-    if (lockRes[0]?.acquired !== 1) {
+    lockAcquired = lockRes[0]?.acquired === 1;
+
+    if (!lockAcquired) {
       return {
         success: false,
         synced: false,
@@ -447,6 +452,15 @@ export async function syncTournamentResult(matchId, { dryRun = true } = {}) {
     }
 
     try {
+      // If dryRun mode (Phase 2/Phase 3), guarantee zero database mutations
+      if (dryRun) {
+        return {
+          success: true,
+          synced: false,
+          message: 'Dry run: Prepared CALL record_result invocation without execution or state mutations.',
+        };
+      }
+
       // 3. Re-check whether an official result already exists in the result table AFTER acquiring lock
       const [resRows] = await conn.query(
         'SELECT game_id, outcome, is_upset, recorded_at FROM result WHERE game_id = ?',
@@ -489,15 +503,6 @@ export async function syncTournamentResult(matchId, { dryRun = true } = {}) {
         };
       }
 
-      // If dryRun mode (Phase 2/2.1), do not execute record_result against database
-      if (dryRun) {
-        return {
-          success: true,
-          synced: false,
-          message: 'Dry run: Prepared CALL record_result invocation without execution.',
-        };
-      }
-
       // 4. Execute the existing stored procedure (manages its own atomic transaction)
       await conn.query('CALL record_result(?, ?)', [gameId, match.outcome]);
 
@@ -527,12 +532,23 @@ export async function syncTournamentResult(matchId, { dryRun = true } = {}) {
         message: 'Official tournament result recorded and verified successfully.',
       };
     } finally {
-      // Always release advisory lock on the exact same connection
-      await conn.query('SELECT RELEASE_LOCK(?)', [lockName]);
+      // Always attempt to release advisory lock on the exact same connection
+      try {
+        const [rel] = await conn.query('SELECT RELEASE_LOCK(?) AS released', [lockName]);
+        lockReleased = rel[0]?.released === 1;
+      } catch (relErr) {
+        console.error(`[LOCK_RELEASE_ERROR] Failed to execute RELEASE_LOCK for ${lockName}:`, relErr.message);
+      }
     }
   } finally {
-    // Always release connection back to pool
-    conn.release();
+    // If the lock was acquired but failed to release cleanly, destroy the connection
+    // to force MySQL server-side lock release and prevent connection pool contamination.
+    if (lockAcquired && !lockReleased) {
+      console.warn(`[DESTROY_CONNECTION] Lock ${lockName} was not cleanly released. Destroying connection.`);
+      conn.destroy();
+    } else {
+      conn.release();
+    }
   }
 }
 
@@ -542,11 +558,12 @@ export async function syncTournamentResult(matchId, { dryRun = true } = {}) {
 export async function testAdvisoryLock(lockKey = 'test_lock') {
   const lockName = `chesstourn_diag_${lockKey}`;
   const conn = await pool.getConnection();
+  let acquired = false;
+  let released = false;
   try {
     const [acq] = await conn.query('SELECT GET_LOCK(?, 2) AS acquired', [lockName]);
-    const acquired = acq[0]?.acquired === 1;
+    acquired = acq[0]?.acquired === 1;
 
-    let released = false;
     if (acquired) {
       const [rel] = await conn.query('SELECT RELEASE_LOCK(?) AS released', [lockName]);
       released = rel[0]?.released === 1;
@@ -554,7 +571,11 @@ export async function testAdvisoryLock(lockKey = 'test_lock') {
 
     return { acquired, released };
   } finally {
-    conn.release();
+    if (acquired && !released) {
+      conn.destroy();
+    } else {
+      conn.release();
+    }
   }
 }
 

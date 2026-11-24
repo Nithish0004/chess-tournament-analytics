@@ -1,3 +1,4 @@
+import bcrypt from 'bcrypt';
 import { SOCKET_EVENTS } from './events.js';
 import { pool } from '../config/db.js';
 
@@ -6,7 +7,7 @@ import { pool } from '../config/db.js';
  * Limits flood / DoS attempts over WebSocket connections.
  */
 class SocketRateLimiter {
-  constructor(maxRequests = 30, windowMs = 5000) {
+  constructor(maxRequests = 40, windowMs = 5000) {
     this.maxRequests = maxRequests;
     this.windowMs = windowMs;
     this.buckets = new Map();
@@ -43,7 +44,7 @@ class SocketRateLimiter {
 const rateLimiter = new SocketRateLimiter(40, 5000);
 
 /**
- * Helper to produce standard acknowledgment responses
+ * Standard acknowledgment response helpers
  */
 export const makeSuccessAck = (data = {}) => ({
   success: true,
@@ -133,9 +134,12 @@ export async function revalidateUserAuthorization(socket) {
 }
 
 /**
- * Setup lifecycle event listeners on authenticated socket connections
+ * Setup lifecycle and gameplay event listeners on authenticated socket connections
+ *
+ * @param {import('socket.io').Server} io
+ * @param {import('../rooms/RoomManager.js').RoomManager} roomManager
  */
-export function setupSocketHandlers(io) {
+export function setupSocketHandlers(io, roomManager) {
   io.on('connection', (socket) => {
     const user = socket.data.user;
 
@@ -158,7 +162,6 @@ export function setupSocketHandlers(io) {
           socket.disconnect(true);
         }, msUntilExpiry);
       } else {
-        // Token already expired
         socket.disconnect(true);
         return;
       }
@@ -175,7 +178,6 @@ export function setupSocketHandlers(io) {
 
     /**
      * Minimal Authenticated Connectivity Test Event
-     * Allows frontend and test suites to verify active, authorized bi-directional communication.
      */
     socket.on(SOCKET_EVENTS.CLIENT.SYSTEM_PING, (payload, callback) => {
       if (!rateLimiter.isAllowed(socket.id)) {
@@ -211,54 +213,280 @@ export function setupSocketHandlers(io) {
     });
 
     /**
-     * Stubs for defined Phase 3 gameplay event contracts.
-     * Prevents unhandled event leakage and returns clean architectural status.
+     * 1. Room Join: room:join
+     * Payload: { roomId: string, password?: string }
      */
-    const gameplayEvents = [
-      SOCKET_EVENTS.CLIENT.ROOM_JOIN,
-      SOCKET_EVENTS.CLIENT.ROOM_LEAVE,
-      SOCKET_EVENTS.CLIENT.PLAYER_SET_READY,
-      SOCKET_EVENTS.CLIENT.GAME_MOVE,
-      SOCKET_EVENTS.CLIENT.GAME_OFFER_DRAW,
-      SOCKET_EVENTS.CLIENT.GAME_RESPOND_DRAW,
-      SOCKET_EVENTS.CLIENT.GAME_RESIGN,
-      SOCKET_EVENTS.CLIENT.GAME_SYNC_REQUEST,
-    ];
+    socket.on(SOCKET_EVENTS.CLIENT.ROOM_JOIN, async (payload, callback) => {
+      if (!rateLimiter.isAllowed(socket.id)) {
+        const err = makeErrorAck('RATE_LIMIT_EXCEEDED', 'Too many requests.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
 
-    gameplayEvents.forEach((eventName) => {
-      socket.on(eventName, async (_payload, callback) => {
-        if (!rateLimiter.isAllowed(socket.id)) {
-          const errRes = makeErrorAck('RATE_LIMIT_EXCEEDED', 'Too many requests');
-          if (typeof callback === 'function') callback(errRes);
-          return;
+      const authCheck = await revalidateUserAuthorization(socket);
+      if (!authCheck.authorized) {
+        const err = makeErrorAck(authCheck.code || 'UNAUTHORIZED', 'Authorization revalidation failed.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const { roomId, password } = payload || {};
+      if (!roomId || typeof roomId !== 'string' || roomId.trim() === '') {
+        const err = makeErrorAck('INVALID_PAYLOAD', 'roomId is required.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const room = await roomManager.getOrLoadRoom(roomId.trim());
+      if (!room) {
+        const err = makeErrorAck('ROOM_NOT_FOUND', 'The requested room does not exist.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      // Password verification for casual rooms
+      if (room.roomType === 'CASUAL' && room.passwordHash) {
+        const isAlreadySeated =
+          (room.whitePlayer && room.whitePlayer.userId === user.userId) ||
+          (room.blackPlayer && room.blackPlayer.userId === user.userId);
+
+        if (!isAlreadySeated) {
+          if (!password) {
+            const err = makeErrorAck('PASSWORD_REQUIRED', 'Password is required to enter this private casual room.');
+            if (typeof callback === 'function') callback(err);
+            return;
+          }
+          const isMatch = await bcrypt.compare(password, room.passwordHash);
+          if (!isMatch) {
+            const err = makeErrorAck('INVALID_ROOM_PASSWORD', 'Invalid password for this private room.');
+            if (typeof callback === 'function') callback(err);
+            return;
+          }
         }
+      }
 
-        // Revalidate authorization before any sensitive operation
-        const authCheck = await revalidateUserAuthorization(socket);
-        if (!authCheck.authorized) {
-          const errRes = makeErrorAck(authCheck.code || 'UNAUTHORIZED', 'Authorization revalidation failed.');
-          if (typeof callback === 'function') callback(errRes);
-          return;
-        }
+      // Execute seat join / reconnection
+      const joinRes = await room.handleJoin(socket, socket.data.user, password);
+      if (!joinRes.success) {
+        const err = makeErrorAck('JOIN_REJECTED', joinRes.error);
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
 
-        // If player gameplay action is attempted by unapproved player:
-        if (user.role === 'PLAYER' && !socket.data.user.isApprovedPlayer) {
-          const unapprovedRes = makeErrorAck('APPROVAL_REQUIRED', 'Player account is pending administrator approval.');
-          socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, unapprovedRes.error);
-          if (typeof callback === 'function') callback(unapprovedRes);
-          return;
-        }
+      socket.data.joinedRoomId = room.roomId;
 
-        const notImplementedRes = makeErrorAck(
-          'FEATURE_SCHEDULED_PHASE_3',
-          `The '${eventName}' event contract is registered for Phase 3 engine integration.`
-        );
-
-        socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, notImplementedRes.error);
-        if (typeof callback === 'function') {
-          callback(notImplementedRes);
-        }
+      const ack = makeSuccessAck({
+        roomId: room.roomId,
+        color: joinRes.color || null,
+        isOverseer: joinRes.isOverseer || false,
+        roomState: joinRes.roomState,
       });
+
+      if (typeof callback === 'function') callback(ack);
+    });
+
+    /**
+     * 2. Room Leave: room:leave
+     */
+    socket.on(SOCKET_EVENTS.CLIENT.ROOM_LEAVE, async (payload, callback) => {
+      const roomId = payload?.roomId || socket.data.joinedRoomId;
+      if (roomId) {
+        const room = roomManager.getRoom(roomId);
+        if (room) {
+          room.handleDisconnect(socket.id);
+        }
+        socket.leave(roomId);
+        delete socket.data.joinedRoomId;
+      }
+      if (typeof callback === 'function') callback(makeSuccessAck({ left: true }));
+    });
+
+    /**
+     * 3. Player Readiness Confirmation: player:set_ready
+     */
+    socket.on(SOCKET_EVENTS.CLIENT.PLAYER_SET_READY, async (payload, callback) => {
+      if (!rateLimiter.isAllowed(socket.id)) {
+        const err = makeErrorAck('RATE_LIMIT_EXCEEDED', 'Too many requests.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const authCheck = await revalidateUserAuthorization(socket);
+      if (!authCheck.authorized) {
+        const err = makeErrorAck(authCheck.code || 'UNAUTHORIZED', 'Authorization revalidation failed.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const roomId = payload?.roomId || socket.data.joinedRoomId;
+      if (!roomId) {
+        const err = makeErrorAck('ROOM_ID_REQUIRED', 'roomId is required.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const room = roomManager.getRoom(roomId);
+      if (!room) {
+        const err = makeErrorAck('ROOM_NOT_FOUND', 'Room not found.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const readyRes = await room.handleReady(user.userId);
+      if (!readyRes.success) {
+        const err = makeErrorAck('READY_FAILED', readyRes.error);
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      if (typeof callback === 'function') callback(makeSuccessAck(readyRes));
+    });
+
+    /**
+     * 4. Move Submission: game:move
+     * Hardened event contract enforcing:
+     * - roomId, matchId, expectedPly, requestId, move: { from, to, promotion }
+     */
+    socket.on(SOCKET_EVENTS.CLIENT.GAME_MOVE, async (payload, callback) => {
+      if (!rateLimiter.isAllowed(socket.id)) {
+        const err = makeErrorAck('RATE_LIMIT_EXCEEDED', 'Too many requests.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const authCheck = await revalidateUserAuthorization(socket);
+      if (!authCheck.authorized) {
+        const err = makeErrorAck(authCheck.code || 'UNAUTHORIZED', 'Authorization revalidation failed.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      // Check player approval
+      if (user.role === 'PLAYER' && !socket.data.user.isApprovedPlayer) {
+        const err = makeErrorAck('APPROVAL_REQUIRED', 'Player account is pending administrator approval.');
+        socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, err.error);
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const { roomId, matchId, expectedPly, requestId, move } = payload || {};
+      const targetRoomId = roomId || socket.data.joinedRoomId;
+
+      if (!targetRoomId || !move || !move.from || !move.to) {
+        const err = makeErrorAck('INVALID_MOVE_PAYLOAD', 'roomId and move coordinates (from, to) are required.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const room = roomManager.getRoom(targetRoomId);
+      if (!room) {
+        const err = makeErrorAck('ROOM_NOT_FOUND', 'Active room not found in memory.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const moveRes = await room.handleMove({
+        userId: user.userId,
+        playerId: user.playerId,
+        roomId: targetRoomId,
+        matchId: matchId || room.matchId,
+        expectedPly,
+        requestId,
+        move,
+      });
+
+      if (!moveRes.success) {
+        const err = makeErrorAck(moveRes.error || 'ILLEGAL_MOVE', moveRes.error);
+        socket.emit(SOCKET_EVENTS.SERVER.GAME_ERROR, err.error);
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      if (typeof callback === 'function') callback(makeSuccessAck(moveRes));
+    });
+
+    /**
+     * 5. Offer Draw: game:offer_draw
+     */
+    socket.on(SOCKET_EVENTS.CLIENT.GAME_OFFER_DRAW, async (payload, callback) => {
+      const roomId = payload?.roomId || socket.data.joinedRoomId;
+      const room = roomManager.getRoom(roomId);
+      if (!room) {
+        const err = makeErrorAck('ROOM_NOT_FOUND', 'Room not found.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const drawRes = room.handleOfferDraw(user.userId);
+      if (!drawRes.success) {
+        const err = makeErrorAck(drawRes.error || 'DRAW_OFFER_FAILED', drawRes.error);
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      if (typeof callback === 'function') callback(makeSuccessAck(drawRes));
+    });
+
+    /**
+     * 6. Respond to Draw: game:respond_draw
+     */
+    socket.on(SOCKET_EVENTS.CLIENT.GAME_RESPOND_DRAW, async (payload, callback) => {
+      const { roomId, accept } = payload || {};
+      const targetRoomId = roomId || socket.data.joinedRoomId;
+      const room = roomManager.getRoom(targetRoomId);
+      if (!room) {
+        const err = makeErrorAck('ROOM_NOT_FOUND', 'Room not found.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const respRes = await room.handleRespondDraw(user.userId, Boolean(accept));
+      if (!respRes.success) {
+        const err = makeErrorAck(respRes.error || 'DRAW_RESPONSE_FAILED', respRes.error);
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      if (typeof callback === 'function') callback(makeSuccessAck(respRes));
+    });
+
+    /**
+     * 7. Resign Match: game:resign
+     */
+    socket.on(SOCKET_EVENTS.CLIENT.GAME_RESIGN, async (payload, callback) => {
+      const roomId = payload?.roomId || socket.data.joinedRoomId;
+      const room = roomManager.getRoom(roomId);
+      if (!room) {
+        const err = makeErrorAck('ROOM_NOT_FOUND', 'Room not found.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const res = await room.handleResign(user.userId);
+      if (!res.success) {
+        const err = makeErrorAck(res.error || 'RESIGN_FAILED', res.error);
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      if (typeof callback === 'function') callback(makeSuccessAck(res));
+    });
+
+    /**
+     * 8. Synchronize State: game:sync_request
+     */
+    socket.on(SOCKET_EVENTS.CLIENT.GAME_SYNC_REQUEST, async (payload, callback) => {
+      const roomId = payload?.roomId || socket.data.joinedRoomId;
+      const room = roomManager.getRoom(roomId);
+      if (!room) {
+        const err = makeErrorAck('ROOM_NOT_FOUND', 'Room not found.');
+        if (typeof callback === 'function') callback(err);
+        return;
+      }
+
+      const state = room.getRoomState();
+      socket.emit(SOCKET_EVENTS.SERVER.ROOM_UPDATED, { roomState: state });
+      if (typeof callback === 'function') callback(makeSuccessAck({ roomState: state }));
     });
 
     /**
@@ -270,6 +498,14 @@ export function setupSocketHandlers(io) {
         expiryTimer = null;
       }
       rateLimiter.cleanup(socket.id);
+
+      if (socket.data.joinedRoomId) {
+        const room = roomManager.getRoom(socket.data.joinedRoomId);
+        if (room) {
+          room.handleDisconnect(socket.id);
+        }
+      }
+
       console.log(
         `[SOCKET] Disconnected: socketId=${socket.id}, userId=${user.userId}, reason=${reason}`
       );

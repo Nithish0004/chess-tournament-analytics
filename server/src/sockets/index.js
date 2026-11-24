@@ -2,8 +2,10 @@ import { Server as SocketIOServer } from 'socket.io';
 import { env } from '../config/env.js';
 import { socketAuthMiddleware } from './socketAuthMiddleware.js';
 import { setupSocketHandlers } from './socketHandlers.js';
+import { RoomManager } from '../rooms/RoomManager.js';
 
 let ioInstance = null;
+let roomManagerInstance = null;
 
 /**
  * Initialize Socket.IO server attached directly to the existing Express HTTP server.
@@ -52,8 +54,16 @@ export function initSocketServer(httpServer) {
   // Attach handshake authentication middleware
   ioInstance.use(socketAuthMiddleware);
 
+  // Initialize RoomManager
+  roomManagerInstance = new RoomManager(ioInstance);
+
   // Register event routers and handlers
-  setupSocketHandlers(ioInstance);
+  setupSocketHandlers(ioInstance, roomManagerInstance);
+
+  // Recover active rooms from database asynchronously
+  roomManagerInstance.recoverActiveRooms().catch((err) => {
+    console.warn('[ROOM_RECOVERY_WARNING]:', err.message);
+  });
 
   console.log(`[SOCKET] Socket.IO initialized on existing HTTP server (Enforced Origin: ${allowedOrigin})`);
   return ioInstance;
@@ -70,9 +80,21 @@ export function getSocketServer() {
 }
 
 /**
- * Gracefully close Socket.IO server during process termination
+ * Get active RoomManager instance
+ */
+export function getRoomManager() {
+  return roomManagerInstance;
+}
+
+/**
+ * Gracefully close Socket.IO server and dispose rooms during process termination
  */
 export async function closeSocketServer() {
+  if (roomManagerInstance) {
+    roomManagerInstance.dispose();
+    roomManagerInstance = null;
+  }
+
   if (!ioInstance) return;
 
   return new Promise((resolve) => {
@@ -88,5 +110,6 @@ export async function closeSocketServer() {
 export default {
   initSocketServer,
   getSocketServer,
+  getRoomManager,
   closeSocketServer,
 };
