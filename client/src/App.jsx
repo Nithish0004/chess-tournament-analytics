@@ -30,8 +30,15 @@ import { Settings } from './pages/Settings';
 import { AdminUsers } from './pages/AdminUsers';
 import { AuditLog } from './pages/AuditLog';
 import { Forbidden } from './pages/Forbidden';
+import { OnlineMatchRoom } from './pages/OnlineMatchRoom';
 
 const getPageMeta = (pathname) => {
+  if (pathname.startsWith('/play/')) {
+    return {
+      title: 'Online Match',
+      subtitle: 'Real-time chess gameplay, clock synchronization and move validation',
+    };
+  }
   if (pathname === '/') {
     return {
       title: 'Dashboard',
@@ -351,6 +358,14 @@ function AppContent() {
               element={
                 <ProtectedRoute>
                   <ProfileRedirect />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/play/:roomId"
+              element={
+                <ProtectedRoute>
+                  <OnlineMatchRoom />
                 </ProtectedRoute>
               }
             />
