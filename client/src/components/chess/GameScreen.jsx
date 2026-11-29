@@ -11,12 +11,12 @@ import {
   WifiOff,
   User,
   Info,
+  Check,
+  X,
 } from 'lucide-react';
 import { Chessboard } from './Chessboard';
 import { ChessClock } from './ChessClock';
 import { ChessPiece } from './ChessPiece';
-import { ResignModal } from './ResignModal';
-import { DrawOfferModal } from './DrawOfferModal';
 import { GameOverModal } from './GameOverModal';
 import { soundManager } from '../../utils/chessSound';
 
@@ -47,7 +47,7 @@ export const GameScreen = ({
 }) => {
   const [boardOrientation, setBoardOrientation] = useState(myColor || 'w');
   const [isMuted, setIsMuted] = useState(() => soundManager.getIsMuted());
-  const [showResignModal, setShowResignModal] = useState(false);
+  const [showResignConfirm, setShowResignConfirm] = useState(false);
   const moveHistoryEndRef = useRef(null);
 
   // Sync board orientation if myColor changes
@@ -70,15 +70,6 @@ export const GameScreen = ({
   const flipBoard = () => {
     soundManager.playClick();
     setBoardOrientation((prev) => (prev === 'w' ? 'b' : 'w'));
-  };
-
-  const handleResignClick = () => {
-    setShowResignModal(true);
-  };
-
-  const handleConfirmResign = () => {
-    setShowResignModal(false);
-    onResign();
   };
 
   // Group linear move history into pairs: [{ round: 1, white: 'e4', black: 'e5' }]
@@ -125,6 +116,32 @@ export const GameScreen = ({
               Official Tournament Arbiter View (Read-Only Oversight)
             </span>
             <span className="text-[11px] text-[#A1A1AA]">Controls Disabled</span>
+          </div>
+        )}
+
+        {/* RESTORED ORIGINAL DRAW OFFER NOTIFICATION BANNER (NON-BLOCKING) */}
+        {!isOverseer && isDrawOfferedToMe && (
+          <div className="w-full max-w-[540px] mb-2 px-4 py-2.5 rounded-xl bg-[#1C1C1E] border border-[#E8C27A]/50 flex items-center justify-between text-xs animate-slide-down shadow-lg">
+            <div className="flex items-center gap-2 text-[#E8C27A] font-medium font-condensed uppercase tracking-wider">
+              <Handshake className="w-4 h-4 text-[#E8C27A]" />
+              <span>{topPlayer?.name || 'Opponent'} has offered a draw. Accept?</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onRespondDraw(true)}
+                className="flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition-colors cursor-pointer font-bold font-condensed uppercase tracking-wider text-xs"
+              >
+                <Check className="w-3.5 h-3.5" /> Accept
+              </button>
+              <button
+                type="button"
+                onClick={() => onRespondDraw(false)}
+                className="flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 transition-colors cursor-pointer font-condensed uppercase tracking-wider text-xs"
+              >
+                <X className="w-3.5 h-3.5" /> Decline
+              </button>
+            </div>
           </div>
         )}
 
@@ -348,22 +365,48 @@ export const GameScreen = ({
             </button>
           )}
 
-          {/* Resign Button (Disabled in Overseer mode) */}
-          {!isOverseer && (
-            <button
-              type="button"
-              disabled={!isMatchActive}
-              onClick={handleResignClick}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-condensed uppercase tracking-wider transition-colors ${
-                !isMatchActive
-                  ? 'bg-[#131314] border-[#202022] text-[#52525B] cursor-not-allowed'
-                  : 'bg-[#161617] border-[#262628] hover:border-rose-500 hover:text-rose-400 text-[#FAF7F2] cursor-pointer'
-              }`}
-            >
-              <Flag className="w-3.5 h-3.5 text-rose-400" />
-              Resign
-            </button>
-          )}
+          {/* Original Inline Resignation Confirmation */}
+          {!isOverseer &&
+            (showResignConfirm ? (
+              <div className="col-span-1 p-1.5 sm:p-2 rounded-xl bg-rose-950/40 border border-rose-500/40 flex flex-col justify-between gap-1 animate-slide-down">
+                <div className="text-[10px] sm:text-[11px] text-rose-200 text-center font-semibold font-condensed uppercase tracking-wider">
+                  Confirm Resign?
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowResignConfirm(false);
+                      onResign();
+                    }}
+                    className="flex-1 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer font-condensed uppercase tracking-wider transition-colors"
+                  >
+                    Resign
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowResignConfirm(false)}
+                    className="flex-1 py-1 rounded-lg bg-[#1C1C1E] border border-[#2E2E30] hover:bg-[#28282A] text-[#FAF7F2] text-[10px] cursor-pointer font-condensed uppercase tracking-wider transition-colors"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={!isMatchActive}
+                onClick={() => setShowResignConfirm(true)}
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border text-xs font-condensed uppercase tracking-wider transition-colors ${
+                  !isMatchActive
+                    ? 'bg-[#131314] border-[#202022] text-[#52525B] cursor-not-allowed'
+                    : 'bg-[#161617] border-[#262628] hover:border-rose-500 hover:text-rose-400 text-[#FAF7F2] cursor-pointer'
+                }`}
+              >
+                <Flag className="w-3.5 h-3.5 text-rose-400" />
+                Resign
+              </button>
+            ))}
         </div>
 
         {/* Resync Utility Link */}
@@ -381,28 +424,12 @@ export const GameScreen = ({
       {/* =====================================================================
           DIALOGS & MODALS
           ===================================================================== */}
-      {/* Resignation Confirmation Modal */}
-      {showResignModal && (
-        <ResignModal
-          onConfirm={handleConfirmResign}
-          onCancel={() => setShowResignModal(false)}
-        />
-      )}
-
-      {/* Incoming Draw Offer Modal */}
-      {isDrawOfferedToMe && (
-        <DrawOfferModal
-          proposerName={topPlayer?.name || 'Your opponent'}
-          onAccept={() => onRespondDraw(true)}
-          onDecline={() => onRespondDraw(false)}
-        />
-      )}
-
       {/* Game Over Modal */}
       {roomState.status === 'COMPLETED' && roomState.result && (
         <GameOverModal
           result={roomState.result}
           myColor={myColor}
+          isOverseer={isOverseer}
           roomType={roomState.roomType}
           totalMoves={roomState.history?.length || 0}
           onReturnToEntry={onExit}

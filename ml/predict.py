@@ -1,3 +1,4 @@
+import os
 import json
 from pathlib import Path
 import numpy as np
@@ -7,7 +8,8 @@ import joblib
 from db import get_connection
 from features import FEATURE_COLUMNS
 
-MODELS_DIR = Path(__file__).resolve().parent / 'models'
+def get_models_dir():
+    return Path(os.getenv('ML_MODELS_DIR', Path(__file__).resolve().parent / 'models'))
 
 
 def get_player_form_and_experience(cursor, player_id):
@@ -57,8 +59,9 @@ def get_player_form_and_experience(cursor, player_id):
 
 def predict():
     print("=== Generating Tournament Winner & Performance Predictions ===")
-    model_path = MODELS_DIR / 'best_model.joblib'
-    meta_path = MODELS_DIR / 'model_metadata.json'
+    models_dir = get_models_dir()
+    model_path = models_dir / 'best_model.joblib'
+    meta_path = models_dir / 'model_metadata.json'
 
     if not model_path.exists():
         raise FileNotFoundError(f"Model not found at {model_path}. Please run train.py first.")

@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
-import { Trophy, Flag, Award, RotateCcw, ShieldCheck, Info } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import confetti from 'canvas-confetti';
+import { Trophy, Flag, Award, RotateCcw, ShieldCheck, Info, Shield } from 'lucide-react';
 import { soundManager } from '../../utils/chessSound';
 
 /**
@@ -8,6 +9,7 @@ import { soundManager } from '../../utils/chessSound';
  * @param {object} props
  * @param {object} props.result - Match result object from backend
  * @param {'w'|'b'|null} props.myColor - Assigned color of current player
+ * @param {boolean} [props.isOverseer=false] - Whether current user is a read-only overseer
  * @param {'CASUAL'|'TOURNAMENT'} [props.roomType='CASUAL']
  * @param {number} [props.totalMoves=0]
  * @param {() => void} props.onReturnToEntry - Exit callback
@@ -15,14 +17,49 @@ import { soundManager } from '../../utils/chessSound';
 export const GameOverModal = ({
   result,
   myColor,
+  isOverseer = false,
   roomType = 'CASUAL',
   totalMoves = 0,
   onReturnToEntry,
 }) => {
   const isDraw = result?.winner === 'draw';
   const isWinner =
-    (result?.winner === 'white' && myColor === 'w') ||
-    (result?.winner === 'black' && myColor === 'b');
+    !isOverseer &&
+    ((result?.winner === 'white' && myColor === 'w') ||
+      (result?.winner === 'black' && myColor === 'b'));
+
+  const hasFiredConfettiRef = useRef(false);
+
+  useEffect(() => {
+    if (isOverseer) {
+      return;
+    }
+
+    if (isWinner) {
+      soundManager.playVictory();
+
+      // Trigger original victory confetti once, respecting reduced-motion accessibility
+      if (!hasFiredConfettiRef.current) {
+        hasFiredConfettiRef.current = true;
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        if (!prefersReducedMotion) {
+          confetti({
+            particleCount: 120,
+            spread: 70,
+            origin: { y: 0.6 },
+            colors: ['#E8C27A', '#C6A15B', '#FAF7F2', '#F5D898'],
+          });
+        }
+      }
+    } else if (isDraw) {
+      soundManager.playDraw();
+    } else {
+      soundManager.playDefeat();
+    }
+  }, [isWinner, isDraw, isOverseer]);
 
   const getReasonLabel = (reason) => {
     switch (reason?.toUpperCase()) {
@@ -59,14 +96,18 @@ export const GameOverModal = ({
         {/* Header Icon */}
         <div
           className={`mx-auto w-16 h-16 rounded-full flex items-center justify-center mb-4 shadow-lg border ${
-            isWinner
+            isOverseer
+              ? 'bg-[#1C1C1E] border-[#E8C27A]/40 text-[#E8C27A]'
+              : isWinner
               ? 'bg-[#1C1C1E] border-[#E8C27A]/40 text-[#E8C27A]'
               : isDraw
               ? 'bg-[#1C1C1E] border-[#71717A] text-[#FAF7F2]'
               : 'bg-rose-950/30 border-rose-500/40 text-rose-400'
           }`}
         >
-          {isWinner ? (
+          {isOverseer ? (
+            <Shield className="w-8 h-8 text-[#E8C27A]" />
+          ) : isWinner ? (
             <Trophy className="w-8 h-8 text-[#E8C27A] animate-bounce" />
           ) : isDraw ? (
             <Award className="w-8 h-8 text-[#E8C27A]" />
@@ -77,7 +118,15 @@ export const GameOverModal = ({
 
         {/* Title */}
         <h2 className="font-condensed text-3xl sm:text-4xl font-extrabold tracking-wider mb-1 uppercase">
-          {isWinner ? (
+          {isOverseer ? (
+            <span className="text-[#FAF7F2]">
+              {result?.winner === 'white'
+                ? 'WHITE VICTORY'
+                : result?.winner === 'black'
+                ? 'BLACK VICTORY'
+                : 'MATCH DRAW'}
+            </span>
+          ) : isWinner ? (
             <span className="text-gold-gradient">VICTORY</span>
           ) : isDraw ? (
             <span className="text-[#FAF7F2]">DRAW</span>
@@ -107,6 +156,36 @@ export const GameOverModal = ({
               <span className="text-[#FAF7F2] font-semibold">{Math.ceil(totalMoves / 2)} moves ({totalMoves} plies)</span>
             </div>
           </div>
+
+          {/* Official Elo Rating Adjustments */}
+          {result?.ratingChanges && result.ratingChanges.length > 0 && (
+            <div className="mb-3 pb-3 border-b border-[#262628] space-y-1.5">
+              <span className="text-[11px] text-[#C6A15B] font-bold block uppercase tracking-wider">
+                Official Elo Adjustments
+              </span>
+              {result.ratingChanges.map((rc) => (
+                <div key={rc.player_id} className="flex items-center justify-between text-xs">
+                  <span className="text-[#FAF7F2] font-semibold">{rc.name}</span>
+                  <div className="flex items-center gap-1.5 font-mono">
+                    <span className="text-zinc-400">{rc.old_rating}</span>
+                    <span className="text-zinc-600">→</span>
+                    <span className="text-white font-bold">{rc.new_rating}</span>
+                    <span
+                      className={`text-[11px] font-bold ${
+                        rc.rating_change > 0
+                          ? 'text-emerald-400'
+                          : rc.rating_change < 0
+                          ? 'text-rose-400'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      ({rc.rating_change >= 0 ? `+${rc.rating_change}` : rc.rating_change})
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Rating Disclosure */}
           <div className="flex items-start gap-2 text-xs text-[#A1A1AA]">

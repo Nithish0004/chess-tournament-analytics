@@ -11,7 +11,8 @@ import {
   ArrowRight,
   Shield,
   Layers,
-  Sparkles
+  Sparkles,
+  Clock
 } from 'lucide-react';
 import { getTournamentsApi, createTournamentApi } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -33,6 +34,16 @@ export const Tournaments = ({ defaultOpenCreate = false }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const TIME_CONTROL_PRESETS = [
+    { key: 'RAPID_10_5', label: 'Rapid 10+5 (10 min + 5s) — Recommended', initial: 600, increment: 5 },
+    { key: 'BULLET_1_0', label: 'Bullet 1+0 (1 min + 0s)', initial: 60, increment: 0 },
+    { key: 'BLITZ_3_2', label: 'Blitz 3+2 (3 min + 2s)', initial: 180, increment: 2 },
+    { key: 'BLITZ_5_3', label: 'Blitz 5+3 (5 min + 3s)', initial: 300, increment: 3 },
+    { key: 'RAPID_15_10', label: 'Rapid 15+10 (15 min + 10s)', initial: 900, increment: 10 },
+    { key: 'CLASSICAL_30_0', label: 'Classical 30+0 (30 min + 0s)', initial: 1800, increment: 0 },
+    { key: 'CUSTOM', label: 'Custom Time Control', initial: 600, increment: 5 }
+  ];
+
   const [form, setForm] = useState({
     name: '',
     format: 'ROUND_ROBIN',
@@ -40,7 +51,12 @@ export const Tournaments = ({ defaultOpenCreate = false }) => {
     end_date: '',
     max_players: '',
     registration_deadline: '',
-    rounds_planned: ''
+    rounds_planned: '',
+    time_control_preset: 'RAPID_10_5',
+    initial_time_seconds: 600,
+    increment_seconds: 5,
+    custom_minutes: 10,
+    custom_increment: 5
   });
 
   const { user } = useAuth();
@@ -80,6 +96,13 @@ export const Tournaments = ({ defaultOpenCreate = false }) => {
       return;
     }
 
+    const initialSec = form.time_control_preset === 'CUSTOM'
+      ? Math.max(60, Number(form.custom_minutes) * 60)
+      : Number(form.initial_time_seconds);
+    const incSec = form.time_control_preset === 'CUSTOM'
+      ? Math.max(0, Number(form.custom_increment))
+      : Number(form.increment_seconds);
+
     setSaving(true);
     try {
       await createTournamentApi({
@@ -90,6 +113,8 @@ export const Tournaments = ({ defaultOpenCreate = false }) => {
         max_players: form.max_players ? Number(form.max_players) : null,
         registration_deadline: form.registration_deadline || null,
         rounds_planned: form.rounds_planned ? Number(form.rounds_planned) : null,
+        initial_time_seconds: initialSec,
+        increment_seconds: incSec,
         status: 'UPCOMING'
       });
       showToast('Tournament created successfully', 'success');
@@ -101,7 +126,12 @@ export const Tournaments = ({ defaultOpenCreate = false }) => {
         end_date: '',
         max_players: '',
         registration_deadline: '',
-        rounds_planned: ''
+        rounds_planned: '',
+        time_control_preset: 'RAPID_10_5',
+        initial_time_seconds: 600,
+        increment_seconds: 5,
+        custom_minutes: 10,
+        custom_increment: 5
       });
       fetchTournaments();
     } catch (err) {
@@ -239,14 +269,20 @@ export const Tournaments = ({ defaultOpenCreate = false }) => {
                       {t.name}
                     </h3>
 
-                    {/* Format and Type pills */}
-                    <div className="flex items-center gap-2">
+                    {/* Format, Type and Time Control pills */}
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="px-2 py-0.5 rounded-md bg-[#262626] border border-[#333333] text-[10px] font-semibold text-zinc-300">
                         {t.format || 'Standard'}
                       </span>
                       <span className="px-2 py-0.5 rounded-md bg-[#262626] border border-[#333333] text-[10px] font-semibold text-zinc-300">
                         Individual
                       </span>
+                      {t.initial_time_seconds && (
+                        <span className="px-2 py-0.5 rounded-md bg-[#C6A15B]/10 border border-[#C6A15B]/30 text-[10px] font-semibold text-[#C6A15B] flex items-center gap-1">
+                          <Clock className="w-2.5 h-2.5" />
+                          <span>{t.time_control_name || `${Math.floor(t.initial_time_seconds / 60)}+${t.increment_seconds || 0}`}</span>
+                        </span>
+                      )}
                     </div>
 
                     {/* Metadata */}
@@ -337,6 +373,84 @@ export const Tournaments = ({ defaultOpenCreate = false }) => {
                 className="w-full px-3.5 py-2 text-xs bg-[#171717] border border-[#303030] rounded-xl text-white placeholder-zinc-500 focus:outline-none focus:border-[#C6A15B]"
               />
             </div>
+          </div>
+
+          {/* Time Control Selection */}
+          <div className="space-y-2 rounded-xl bg-[#191919] p-3 border border-[#2d2d2d]">
+            <label className="block text-xs font-medium text-[#C6A15B] flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" />
+              <span>Official Time Control</span>
+            </label>
+            <select
+              value={form.time_control_preset}
+              onChange={(e) => {
+                const selectedKey = e.target.value;
+                const preset = TIME_CONTROL_PRESETS.find((p) => p.key === selectedKey);
+                if (preset && preset.key !== 'CUSTOM') {
+                  setForm({
+                    ...form,
+                    time_control_preset: selectedKey,
+                    initial_time_seconds: preset.initial,
+                    increment_seconds: preset.increment
+                  });
+                } else {
+                  setForm({
+                    ...form,
+                    time_control_preset: selectedKey
+                  });
+                }
+              }}
+              className="w-full px-3.5 py-2 text-xs bg-[#141414] border border-[#333333] rounded-xl text-white focus:outline-none focus:border-[#C6A15B]"
+            >
+              {TIME_CONTROL_PRESETS.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+
+            {form.time_control_preset === 'CUSTOM' && (
+              <div className="grid grid-cols-2 gap-3 pt-2">
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    Initial Time (Minutes)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="120"
+                    value={form.custom_minutes}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        custom_minutes: e.target.value,
+                        initial_time_seconds: Math.max(60, Number(e.target.value) * 60)
+                      })
+                    }
+                    className="w-full px-3 py-1.5 text-xs bg-[#141414] border border-[#333333] rounded-xl text-white focus:outline-none focus:border-[#C6A15B]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    Increment (Seconds)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="60"
+                    value={form.custom_increment}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        custom_increment: e.target.value,
+                        increment_seconds: Math.max(0, Number(e.target.value))
+                      })
+                    }
+                    className="w-full px-3 py-1.5 text-xs bg-[#141414] border border-[#333333] rounded-xl text-white focus:outline-none focus:border-[#C6A15B]"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">

@@ -281,14 +281,14 @@ export class ChessRoom {
     // 2. Casual Room Join Logic
     if (this.roomType === 'CASUAL') {
       // Reconnection check
-      if (this.whitePlayer && this.whitePlayer.userId === userId) {
+      if (this.whitePlayer && (this.whitePlayer.userId === userId || this.whitePlayer.playerId === playerId)) {
         this.whitePlayer.socketId = socket.id;
         this.whitePlayer.connected = true;
         await socket.join(this.roomId);
         this.broadcastRoomState();
         return { success: true, color: 'w', roomState: this.getRoomState() };
       }
-      if (this.blackPlayer && this.blackPlayer.userId === userId) {
+      if (this.blackPlayer && (this.blackPlayer.userId === userId || this.blackPlayer.playerId === playerId)) {
         this.blackPlayer.socketId = socket.id;
         this.blackPlayer.connected = true;
         await socket.join(this.roomId);
@@ -296,8 +296,12 @@ export class ChessRoom {
         return { success: true, color: 'b', roomState: this.getRoomState() };
       }
 
-      // Seat assignment (Creator gets white, 2nd player gets black)
-      if (!this.whitePlayer) {
+      // Check pre-assigned seats from database hydration
+      const isAssignedWhite = (this.expectedWhitePlayerId && this.expectedWhitePlayerId === playerId) ||
+        (this.createdBy && Number(this.createdBy) === userId);
+      const isAssignedBlack = this.expectedBlackPlayerId && this.expectedBlackPlayerId === playerId;
+
+      if (isAssignedWhite) {
         this.whitePlayer = {
           userId,
           playerId,
@@ -307,13 +311,51 @@ export class ChessRoom {
           isReady: false,
           connected: true,
         };
+        this.expectedWhitePlayerId = playerId;
+        await socket.join(this.roomId);
+        if (this.blackPlayer || this.expectedBlackPlayerId) {
+          this.status = 'READY';
+        }
+        this.broadcastRoomState();
+        return { success: true, color: 'w', roomState: this.getRoomState() };
+      }
+
+      if (isAssignedBlack) {
+        this.blackPlayer = {
+          userId,
+          playerId,
+          playerName: user.playerName,
+          playerRating: user.playerRating,
+          socketId: socket.id,
+          isReady: false,
+          connected: true,
+        };
+        this.expectedBlackPlayerId = playerId;
+        await socket.join(this.roomId);
+        this.status = 'READY';
+        this.broadcastRoomState();
+        return { success: true, color: 'b', roomState: this.getRoomState() };
+      }
+
+      // Dynamically assigning seats if not yet assigned in database:
+      if (!this.whitePlayer && !this.expectedWhitePlayerId) {
+        this.whitePlayer = {
+          userId,
+          playerId,
+          playerName: user.playerName,
+          playerRating: user.playerRating,
+          socketId: socket.id,
+          isReady: false,
+          connected: true,
+        };
+        this.expectedWhitePlayerId = playerId;
         await socket.join(this.roomId);
         await pool.query('UPDATE online_room SET white_player_id = ? WHERE room_id = ?', [playerId, this.roomId]);
         this.broadcastRoomState();
         return { success: true, color: 'w', roomState: this.getRoomState() };
-      } else if (!this.blackPlayer) {
+      } else if (!this.blackPlayer && !this.expectedBlackPlayerId) {
         // Self-play prevention
-        if (this.whitePlayer.playerId && playerId && this.whitePlayer.playerId === playerId) {
+        if ((this.whitePlayer && this.whitePlayer.playerId === playerId) || (this.createdBy && Number(this.createdBy) === userId)) {
           return { success: false, error: 'SELF_PLAY_FORBIDDEN: You cannot play against yourself.' };
         }
         this.blackPlayer = {
@@ -325,6 +367,7 @@ export class ChessRoom {
           isReady: false,
           connected: true,
         };
+        this.expectedBlackPlayerId = playerId;
         await socket.join(this.roomId);
         this.status = 'READY';
         await pool.query(
@@ -894,6 +937,28 @@ export class ChessRoom {
     }
 
     await pool.query("UPDATE online_room SET status = 'COMPLETED' WHERE room_id = ?", [this.roomId]);
+
+    // Official Tournament Automatic Result Synchronization (Phase 6)
+    if (this.roomType === 'TOURNAMENT' && this.gameId && this.matchId) {
+      try {
+        const syncRes = await onlineChessService.syncTournamentResult(this.matchId, { dryRun: false });
+        if (syncRes.success && syncRes.synced) {
+          const [ratingRows] = await pool.query(
+            `SELECT rh.player_id, p.name, rh.old_rating, rh.new_rating, rh.rating_change
+             FROM rating_history rh
+             JOIN player p ON p.player_id = rh.player_id
+             WHERE rh.game_id = ?
+             ORDER BY rh.history_id ASC`,
+            [this.gameId]
+          );
+          if (ratingRows.length > 0) {
+            this.result.ratingChanges = ratingRows;
+          }
+        }
+      } catch (syncErr) {
+        console.error(`[SYNC_TOURNAMENT_ERROR] Failed to automatically sync tournament result for match ${this.matchId}:`, syncErr.message);
+      }
+    }
 
     this.broadcastRoomState();
 

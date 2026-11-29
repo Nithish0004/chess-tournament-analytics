@@ -14,8 +14,10 @@ from sklearn.metrics import accuracy_score, log_loss, mean_squared_error
 
 from features import extract_features, FEATURE_COLUMNS
 
-MODELS_DIR = Path(__file__).resolve().parent / 'models'
-MODELS_DIR.mkdir(parents=True, exist_ok=True)
+def get_models_dir():
+    d = Path(os.getenv('ML_MODELS_DIR', Path(__file__).resolve().parent / 'models'))
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def calculate_expected_score(probs, classes):
@@ -192,7 +194,8 @@ def train():
         print(f"Elo rating difference is the dominant predictor; small sample or draw noise limits ML feature gains.")
 
     # Save best overall ML model
-    model_save_path = MODELS_DIR / 'best_model.joblib'
+    models_dir = get_models_dir()
+    model_save_path = models_dir / 'best_model.joblib'
     joblib.dump(best_ml['model'], model_save_path)
     print(f"\nSaved best model ({best_ml['name']}) to {model_save_path}")
 
@@ -214,7 +217,7 @@ def train():
         'total_games': total_games
     }
 
-    meta_save_path = MODELS_DIR / 'model_metadata.json'
+    meta_save_path = models_dir / 'model_metadata.json'
     with open(meta_save_path, 'w') as f:
         json.dump(meta, f, indent=2)
 

@@ -55,7 +55,11 @@ export const OnlineMatchRoom = () => {
   };
 
   const handleReturnToDashboard = () => {
-    navigate('/tournaments');
+    if (roomState?.roomType === 'TOURNAMENT') {
+      navigate('/tournaments');
+    } else {
+      navigate('/play');
+    }
   };
 
   // 1. Password Challenge Modal (Casual password-protected rooms)
@@ -218,8 +222,9 @@ export const OnlineMatchRoom = () => {
     roomState.history?.length === 0
   ) {
     const isWinner =
-      (roomState.result.winner === 'white' && myColor === 'w') ||
-      (roomState.result.winner === 'black' && myColor === 'b');
+      !isOverseer &&
+      ((roomState.result.winner === 'white' && myColor === 'w') ||
+        (roomState.result.winner === 'black' && myColor === 'b'));
 
     const winnerName =
       roomState.result.winner === 'white'
@@ -231,6 +236,7 @@ export const OnlineMatchRoom = () => {
         roomId={roomId}
         playerName={winnerName || 'Winner'}
         isWinner={isWinner}
+        isOverseer={isOverseer}
         message={roomState.result.message}
         onReturnToEntry={handleReturnToDashboard}
       />

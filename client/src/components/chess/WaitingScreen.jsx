@@ -56,6 +56,7 @@ export const WaitingScreen = ({
   const seconds = secondsRemaining % 60;
   const formattedCountdown = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   const isTournament = roomType === 'TOURNAMENT';
+  const progressPercent = Math.max(0, Math.min(100, (secondsRemaining / 60) * 100));
 
   return (
     <div className="flex-1 flex items-center justify-center p-4">
@@ -102,18 +103,55 @@ export const WaitingScreen = ({
 
         {/* Status Section */}
         {isTournament ? (
-          /* Official Walkover Countdown */
-          <div className="p-5 rounded-xl bg-[#131314] border border-amber-500/30 mb-6 text-center">
-            <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-amber-400 uppercase font-condensed tracking-wider mb-2">
-              <ShieldAlert className="w-4 h-4" />
-              Official Walkover Policy Active
+          /* Official Walkover Countdown with Restored Original Circular SVG Progress Ring */
+          <div className="p-5 rounded-2xl bg-[#131314] border border-[#262628] mb-6 text-center">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-[#E8C27A] uppercase tracking-wider mb-2 font-condensed">
+              <Users className="w-4 h-4 animate-pulse text-[#E8C27A]" />
+              <span>Opponent Not Connected</span>
             </div>
-            <div className="digital-clock-display text-4xl sm:text-5xl font-mono font-bold text-gold-gradient mb-2 tracking-wider">
-              {formattedCountdown}
-            </div>
-            <p className="text-xs text-[#A1A1AA] leading-relaxed max-w-sm mx-auto">
-              The assigned opponent has <span className="text-[#FAF7F2] font-semibold">{secondsRemaining}s</span> to enter the arena. If they fail to join before the timer expires, an automatic walkover victory will be awarded.
+            <p className="text-xs sm:text-sm text-[#A1A1AA] mb-4">
+              Waiting for your assigned tournament opponent to enter the arena...
             </p>
+
+            {/* Restored Synchronized 60-Second Circular Countdown */}
+            <div className="flex flex-col items-center justify-center">
+              <div className="relative w-32 h-32 flex items-center justify-center mb-2">
+                <svg className="w-full h-full -rotate-90" viewBox="0 0 100 100">
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="42"
+                    className="stroke-[#262628]"
+                    strokeWidth="5"
+                    fill="none"
+                  />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="42"
+                    className="stroke-[#E8C27A] transition-all duration-500 ease-linear"
+                    strokeWidth="5"
+                    strokeDasharray="264"
+                    strokeDashoffset={264 - (264 * progressPercent) / 100}
+                    strokeLinecap="round"
+                    fill="none"
+                  />
+                </svg>
+                <div className="absolute flex flex-col items-center justify-center">
+                  <span className="font-mono text-2xl font-bold tracking-tight text-[#FAF7F2]">
+                    {formattedCountdown}
+                  </span>
+                  <span className="text-[10px] text-[#A1A1AA] uppercase tracking-widest font-condensed">
+                    Remaining
+                  </span>
+                </div>
+              </div>
+
+              <div className="text-[11px] text-[#A1A1AA] flex items-center gap-1.5 mt-2">
+                <ShieldAlert className="w-3.5 h-3.5 text-[#E8C27A]" />
+                <span>Walkover victory awarded if opponent fails to connect.</span>
+              </div>
+            </div>
           </div>
         ) : (
           /* Casual Room Invite Section */

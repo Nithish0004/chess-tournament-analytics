@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   FileText,
   PlusCircle,
+  Gamepad2,
   LogOut,
   Menu,
   X
@@ -83,16 +84,34 @@ export const Sidebar = () => {
     }
 
     // Default PLAYER items matching reference mockup
-    return [
+    const isEligiblePlayer =
+      (!user?.status || user?.status === 'ACTIVE') &&
+      (!user?.approval_status || user?.approval_status === 'APPROVED') &&
+      Boolean(user?.player_id);
+
+    const playerItems = [
       { name: 'Dashboard', path: '/', icon: LayoutDashboard, exact: true },
       { name: 'Tournaments', path: '/tournaments', icon: Trophy, exact: true },
+    ];
+
+    if (isEligiblePlayer) {
+      playerItems.push({
+        name: 'Play Online',
+        path: '/play',
+        icon: Gamepad2,
+      });
+    }
+
+    playerItems.push(
       { name: 'Leaderboard', path: '/standings', icon: ListOrdered },
       { name: 'Players', path: '/players', icon: Users, exact: true },
       { name: 'Analytics', path: '/analytics', icon: PieChart },
       { name: 'Messages', path: '/messages', icon: MessageSquare },
       { name: 'Profile', path: playerProfilePath, icon: User },
       { name: 'Settings', path: '/settings', icon: Settings }
-    ];
+    );
+
+    return playerItems;
   };
 
   const navItems = getNavItems();
