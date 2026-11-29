@@ -18,11 +18,11 @@ DB_NAME = os.getenv('DB_NAME', 'chess_db')
 def get_connection(autocommit=True):
     """Returns a PyMySQL database connection."""
     return pymysql.connect(
-        host=DB_HOST,
-        port=DB_PORT,
-        user=DB_USER,
-        password=DB_PASSWORD,
-        database=DB_NAME,
+        host=os.getenv('DB_HOST', DB_HOST),
+        port=int(os.getenv('DB_PORT', DB_PORT)),
+        user=os.getenv('DB_USER', DB_USER),
+        password=os.getenv('DB_PASSWORD', DB_PASSWORD),
+        database=os.getenv('DB_NAME', DB_NAME),
         charset='utf8mb4',
         cursorclass=pymysql.cursors.DictCursor,
         autocommit=autocommit

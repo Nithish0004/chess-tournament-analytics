@@ -48,7 +48,8 @@ import {
   getTournamentAnalyticsApi,
   getTournamentPredictionsApi,
   getPlayersApi,
-  generateNextRoundApi
+  generateNextRoundApi,
+  getOrProvisionGameRoomApi
 } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -110,6 +111,27 @@ export const TournamentDetail = () => {
 
   const { isLoggedIn, user } = useAuth();
   const { showToast } = useToast();
+  const [navigatingGameId, setNavigatingGameId] = useState(null);
+
+  const handlePlayOrOverseeGame = async (game) => {
+    try {
+      setNavigatingGameId(game.game_id);
+      if (game.online_room_id) {
+        navigate(`/play/${game.online_room_id}`);
+        return;
+      }
+      const data = await getOrProvisionGameRoomApi(game.game_id);
+      if (data && data.roomId) {
+        navigate(`/play/${data.roomId}`);
+      } else {
+        showToast('Unable to open tournament room.', 'error');
+      }
+    } catch (err) {
+      showToast(err.userMessage || 'Failed to access tournament room.', 'error');
+    } finally {
+      setNavigatingGameId(null);
+    }
+  };
 
   const isOrganizerOrAdmin = Boolean(['ADMIN', 'ORGANIZER'].includes(user?.role));
   const canManageTournament = Boolean(tournament?.can_manage || user?.role === 'ADMIN');
@@ -357,6 +379,12 @@ export const TournamentDetail = () => {
             <span className="px-2.5 py-0.5 rounded-md bg-[#262626] border border-[#383838] text-[11px] font-semibold text-zinc-300">
               Individual
             </span>
+            {tournament.initial_time_seconds && (
+              <span className="px-2.5 py-0.5 rounded-md bg-[#C6A15B]/15 border border-[#C6A15B]/30 text-[11px] font-semibold text-[#C6A15B] flex items-center gap-1.5">
+                <Clock className="w-3 h-3" />
+                <span>{tournament.time_control_name || `${Math.floor(tournament.initial_time_seconds / 60)}+${tournament.increment_seconds || 0}`}</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -574,7 +602,7 @@ export const TournamentDetail = () => {
                     <th className="py-3.5 px-4 text-center">Result</th>
                     <th className="py-3.5 px-4">Black Player</th>
                     <th className="py-3.5 px-3 text-center">Rating</th>
-                    {canManageTournament && <th className="py-3.5 px-4 text-right">Score Action</th>}
+                    <th className="py-3.5 px-4 text-right">Action / Match</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#262626]">
@@ -623,19 +651,60 @@ export const TournamentDetail = () => {
                           <td className="py-3.5 px-3 text-center font-mono text-zinc-400">
                             {g.black_player_rating}
                           </td>
-                          {canManageTournament && (
-                            <td className="py-3.5 px-4 text-right">
-                              <button
-                                onClick={() => {
-                                  setSelectedGameForScore(g);
-                                  setIsResultModalOpen(true);
-                                }}
-                                className="px-2.5 py-1 bg-[#282828] hover:bg-[#333333] text-zinc-200 text-xs font-semibold rounded-lg border border-[#383838]"
-                              >
-                                Record Score
-                              </button>
-                            </td>
-                          )}
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="flex items-center justify-end gap-2">
+                              {/* Assigned Player Action */}
+                              {user?.player_id &&
+                                (user.player_id === g.white_player_id || user.player_id === g.black_player_id) &&
+                                !g.outcome && (
+                                  <button
+                                    onClick={() => handlePlayOrOverseeGame(g)}
+                                    disabled={navigatingGameId === g.game_id}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#C6A15B] hover:bg-[#d8b167] text-black font-bold text-xs rounded-lg transition-all shadow-sm disabled:opacity-50"
+                                  >
+                                    {navigatingGameId === g.game_id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Swords className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{g.online_room_status === 'IN_PROGRESS' ? 'Resume Match' : 'Play Match'}</span>
+                                  </button>
+                                )}
+
+                              {/* Arbiter / Organizer Oversight */}
+                              {(canManageTournament || user?.role === 'ADMIN') && !g.outcome && (
+                                <button
+                                  onClick={() => handlePlayOrOverseeGame(g)}
+                                  disabled={navigatingGameId === g.game_id}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#202020] hover:bg-[#282828] text-zinc-300 hover:text-white text-xs font-semibold rounded-lg border border-[#383838] transition-colors disabled:opacity-50"
+                                  title="Oversee match in read-only arbiter mode"
+                                >
+                                  <Shield className="w-3 h-3 text-[#C6A15B]" />
+                                  <span>Oversee</span>
+                                </button>
+                              )}
+
+                              {/* Manual Score Entry for Organizer */}
+                              {canManageTournament && (
+                                <button
+                                  onClick={() => {
+                                    setSelectedGameForScore(g);
+                                    setIsResultModalOpen(true);
+                                  }}
+                                  className="px-2.5 py-1 bg-[#282828] hover:bg-[#333333] text-zinc-200 text-xs font-semibold rounded-lg border border-[#383838] transition-colors"
+                                >
+                                  Record Score
+                                </button>
+                              )}
+
+                              {/* Concluded Match Badge */}
+                              {g.outcome && !canManageTournament && (
+                                <span className="text-[11px] font-mono text-zinc-500 font-semibold px-2 py-0.5 rounded bg-[#171717] border border-[#2b2b2b]">
+                                  Finished
+                                </span>
+                              )}
+                            </div>
+                          </td>
                         </tr>
                       );
                     })

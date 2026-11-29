@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { pool } from '../config/db.js';
 import { checkRoundOwnership } from '../middleware/authMiddleware.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { provisionTournamentRoomForGame } from '../services/onlineChessService.js';
 
 export const createGameSchema = z.object({
   board_no: z.number().int().positive('board_no must be a positive integer'),
@@ -43,14 +44,19 @@ export const createGame = async (req, res, next) => {
       details: { round_id: Number(roundId), board_no, white_player_id, black_player_id }
     });
 
+    // Provision official tournament online room
+    await provisionTournamentRoomForGame(result.insertId, req.user.user_id);
+
     const [rows] = await pool.query(
       `SELECT g.game_id, g.round_id, g.board_no,
               g.white_player_id, wp.name AS white_player_name, wp.current_rating AS white_player_rating,
               g.black_player_id, bp.name AS black_player_name, bp.current_rating AS black_player_rating,
-              g.start_time, g.end_time, g.status
+              g.start_time, g.end_time, g.status,
+              om.room_id AS online_room_id, om.status AS online_room_status
        FROM game g
        JOIN player wp ON wp.player_id = g.white_player_id
        JOIN player bp ON bp.player_id = g.black_player_id
+       LEFT JOIN online_room om ON om.game_id = g.game_id
        WHERE g.game_id = ?`,
       [result.insertId]
     );
@@ -79,11 +85,13 @@ export const getGames = async (req, res, next) => {
               g.white_player_id, wp.name AS white_player_name, wp.current_rating AS white_player_rating,
               g.black_player_id, bp.name AS black_player_name, bp.current_rating AS black_player_rating,
               g.start_time, g.end_time, g.status,
-              r.outcome, r.is_upset, r.recorded_at
+              r.outcome, r.is_upset, r.recorded_at,
+              om.room_id AS online_room_id, om.status AS online_room_status
        FROM game g
        JOIN player wp ON wp.player_id = g.white_player_id
        JOIN player bp ON bp.player_id = g.black_player_id
        LEFT JOIN result r ON r.game_id = g.game_id
+       LEFT JOIN online_room om ON om.game_id = g.game_id
        WHERE g.round_id = ?
        ORDER BY g.board_no ASC`,
       [roundId]

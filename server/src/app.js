@@ -10,6 +10,7 @@ import roundRoutes from './routes/roundRoutes.js';
 import gameRoutes from './routes/gameRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+import onlineChessRoutes from './routes/onlineChessRoutes.js';
 import { getMeDashboard } from './controllers/dashboardController.js';
 import { authMiddleware } from './middleware/authMiddleware.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -41,6 +42,7 @@ export const createApp = () => {
   app.use('/api/games', gameRoutes);
   app.use('/api/dashboard', dashboardRoutes);
   app.use('/api/admin', adminRoutes);
+  app.use('/api/online-chess', onlineChessRoutes);
 
   // 404 handler for undefined routes
   app.use((req, res) => {

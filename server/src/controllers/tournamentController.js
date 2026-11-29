@@ -2,6 +2,21 @@ import { z } from 'zod';
 import { pool } from '../config/db.js';
 import { checkTournamentOwnership } from '../middleware/authMiddleware.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { provisionTournamentRoomForGame } from '../services/onlineChessService.js';
+
+export function getTimeControlPresetName(initialSeconds, incrementSeconds) {
+  const init = Number(initialSeconds);
+  const inc = Number(incrementSeconds);
+  if (init === 60 && inc === 0) return 'Bullet (1+0)';
+  if (init === 180 && inc === 2) return 'Blitz (3+2)';
+  if (init === 300 && inc === 3) return 'Blitz (5+3)';
+  if (init === 600 && inc === 5) return 'Rapid (10+5)';
+  if (init === 900 && inc === 10) return 'Rapid (15+10)';
+  if (init === 1800 && inc === 0) return 'Classical (30+0)';
+  const mins = Math.floor(init / 60);
+  const secs = init % 60;
+  return `${mins}${secs > 0 ? `:${secs}` : ''}+${inc}`;
+}
 
 export const createTournamentSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(120),
@@ -13,6 +28,8 @@ export const createTournamentSchema = z.object({
   max_players: z.number().int().min(2, 'max_players must be at least 2').optional().nullable(),
   registration_deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'registration_deadline must be in YYYY-MM-DD format').optional().nullable(),
   rounds_planned: z.number().int().min(1, 'rounds_planned must be at least 1').optional().nullable(),
+  initial_time_seconds: z.number().int().positive('initial_time_seconds must be a positive integer').optional().default(600),
+  increment_seconds: z.number().int().nonnegative('increment_seconds must be non-negative').optional().default(5),
   status: z.enum(['UPCOMING', 'ONGOING', 'COMPLETED']).optional().default('UPCOMING')
 }).refine(data => data.end_date >= data.start_date, {
   message: 'end_date must be greater than or equal to start_date',
@@ -34,7 +51,9 @@ export const updateTournamentSchema = z.object({
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   max_players: z.number().int().min(2, 'max_players must be at least 2').optional().nullable(),
   registration_deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'registration_deadline must be in YYYY-MM-DD format').optional().nullable(),
-  rounds_planned: z.number().int().min(1, 'rounds_planned must be at least 1').optional().nullable()
+  rounds_planned: z.number().int().min(1, 'rounds_planned must be at least 1').optional().nullable(),
+  initial_time_seconds: z.number().int().positive('initial_time_seconds must be a positive integer').optional(),
+  increment_seconds: z.number().int().nonnegative('increment_seconds must be non-negative').optional()
 }).refine(data => Object.keys(data).length > 0, {
   message: 'At least one field must be provided for update'
 }).refine(data => {
@@ -75,6 +94,7 @@ export const getTournaments = async (req, res, next) => {
     const [rows] = await pool.query(
       `SELECT t.tournament_id, t.name, t.format, t.start_date, t.end_date, t.status, t.created_by,
               t.max_players, t.registration_deadline, t.rounds_planned,
+              t.initial_time_seconds, t.increment_seconds,
               u.full_name AS owner_name,
               COALESCE(p.registered, 0) AS registered,
               COALESCE(p.rounds_created, 0) AS rounds_created,
@@ -89,6 +109,9 @@ export const getTournaments = async (req, res, next) => {
       ...r,
       max_players: r.max_players != null ? Number(r.max_players) : null,
       rounds_planned: r.rounds_planned != null ? Number(r.rounds_planned) : null,
+      initial_time_seconds: Number(r.initial_time_seconds || 600),
+      increment_seconds: Number(r.increment_seconds != null ? r.increment_seconds : 5),
+      time_control_name: getTimeControlPresetName(r.initial_time_seconds || 600, r.increment_seconds != null ? r.increment_seconds : 5),
       registered: Number(r.registered),
       rounds_created: Number(r.rounds_created),
       games_total: Number(r.games_total),
@@ -110,6 +133,7 @@ export const getTournamentById = async (req, res, next) => {
     const [rows] = await pool.query(
       `SELECT t.tournament_id, t.name, t.format, t.start_date, t.end_date, t.status, t.created_by,
               t.max_players, t.registration_deadline, t.rounds_planned,
+              t.initial_time_seconds, t.increment_seconds,
               u.full_name AS owner_name,
               COALESCE(p.registered, 0) AS registered,
               COALESCE(p.rounds_created, 0) AS rounds_created,
@@ -131,6 +155,9 @@ export const getTournamentById = async (req, res, next) => {
       ...r,
       max_players: r.max_players != null ? Number(r.max_players) : null,
       rounds_planned: r.rounds_planned != null ? Number(r.rounds_planned) : null,
+      initial_time_seconds: Number(r.initial_time_seconds || 600),
+      increment_seconds: Number(r.increment_seconds != null ? r.increment_seconds : 5),
+      time_control_name: getTimeControlPresetName(r.initial_time_seconds || 600, r.increment_seconds != null ? r.increment_seconds : 5),
       registered: Number(r.registered),
       rounds_created: Number(r.rounds_created),
       games_total: Number(r.games_total),
@@ -153,15 +180,17 @@ export const createTournament = async (req, res, next) => {
     end_date,
     max_players = null,
     registration_deadline = null,
-    rounds_planned = null
+    rounds_planned = null,
+    initial_time_seconds = 600,
+    increment_seconds = 5
   } = req.body;
   const createdBy = req.user.user_id;
 
   try {
     const [result] = await pool.query(
-      `INSERT INTO tournament (name, format, start_date, end_date, status, created_by, max_players, registration_deadline, rounds_planned)
-       VALUES (?, ?, ?, ?, 'UPCOMING', ?, ?, ?, ?)`,
-      [name, format, start_date, end_date, createdBy, max_players, registration_deadline, rounds_planned]
+      `INSERT INTO tournament (name, format, start_date, end_date, status, created_by, max_players, registration_deadline, rounds_planned, initial_time_seconds, increment_seconds)
+       VALUES (?, ?, ?, ?, 'UPCOMING', ?, ?, ?, ?, ?, ?)`,
+      [name, format, start_date, end_date, createdBy, max_players, registration_deadline, rounds_planned, initial_time_seconds, increment_seconds]
     );
 
     await logAudit({
@@ -169,12 +198,13 @@ export const createTournament = async (req, res, next) => {
       action: 'CREATE',
       entity: 'TOURNAMENT',
       entity_id: result.insertId,
-      details: { name, format, start_date, end_date, max_players, registration_deadline, rounds_planned }
+      details: { name, format, start_date, end_date, max_players, registration_deadline, rounds_planned, initial_time_seconds, increment_seconds }
     });
 
     const [rows] = await pool.query(
       `SELECT t.tournament_id, t.name, t.format, t.start_date, t.end_date, t.status, t.created_by,
               t.max_players, t.registration_deadline, t.rounds_planned,
+              t.initial_time_seconds, t.increment_seconds,
               u.full_name AS owner_name,
               COALESCE(p.registered, 0) AS registered,
               COALESCE(p.rounds_created, 0) AS rounds_created,
@@ -192,6 +222,9 @@ export const createTournament = async (req, res, next) => {
       ...r,
       max_players: r.max_players != null ? Number(r.max_players) : null,
       rounds_planned: r.rounds_planned != null ? Number(r.rounds_planned) : null,
+      initial_time_seconds: Number(r.initial_time_seconds || 600),
+      increment_seconds: Number(r.increment_seconds != null ? r.increment_seconds : 5),
+      time_control_name: getTimeControlPresetName(r.initial_time_seconds || 600, r.increment_seconds != null ? r.increment_seconds : 5),
       registered: Number(r.registered),
       rounds_created: Number(r.rounds_created),
       games_total: Number(r.games_total),
@@ -215,7 +248,44 @@ export const updateTournament = async (req, res, next) => {
     const isOwner = await checkTournamentOwnership(req, res, id);
     if (!isOwner) return;
 
-    const allowedColumns = ['name', 'format', 'start_date', 'end_date', 'max_players', 'registration_deadline', 'rounds_planned'];
+    if (updates.initial_time_seconds !== undefined || updates.increment_seconds !== undefined) {
+      const [tCheck] = await pool.query(
+        `SELECT t.status, COUNT(r.room_id) AS provisioned_rooms
+         FROM tournament t
+         LEFT JOIN tournament_round tr ON tr.tournament_id = t.tournament_id
+         LEFT JOIN game g ON g.round_id = tr.round_id
+         LEFT JOIN online_room r ON r.game_id = g.game_id
+         WHERE t.tournament_id = ?
+         GROUP BY t.tournament_id, t.status`,
+        [id]
+      );
+      if (tCheck.length > 0) {
+        if (tCheck[0].status === 'ONGOING' || tCheck[0].status === 'COMPLETED') {
+          return res.status(400).json({
+            error: 'TIME_CONTROL_LOCKED',
+            message: 'Cannot modify time controls once tournament is ONGOING or COMPLETED.'
+          });
+        }
+        if (Number(tCheck[0].provisioned_rooms) > 0) {
+          return res.status(400).json({
+            error: 'TIME_CONTROL_LOCKED',
+            message: 'Cannot modify time controls because official matches have already been provisioned.'
+          });
+        }
+      }
+    }
+
+    const allowedColumns = [
+      'name',
+      'format',
+      'start_date',
+      'end_date',
+      'max_players',
+      'registration_deadline',
+      'rounds_planned',
+      'initial_time_seconds',
+      'increment_seconds'
+    ];
     const fields = [];
     const values = [];
 
@@ -245,6 +315,7 @@ export const updateTournament = async (req, res, next) => {
     const [rows] = await pool.query(
       `SELECT t.tournament_id, t.name, t.format, t.start_date, t.end_date, t.status, t.created_by,
               t.max_players, t.registration_deadline, t.rounds_planned,
+              t.initial_time_seconds, t.increment_seconds,
               u.full_name AS owner_name,
               COALESCE(p.registered, 0) AS registered,
               COALESCE(p.rounds_created, 0) AS rounds_created,
@@ -262,6 +333,9 @@ export const updateTournament = async (req, res, next) => {
       ...r,
       max_players: r.max_players != null ? Number(r.max_players) : null,
       rounds_planned: r.rounds_planned != null ? Number(r.rounds_planned) : null,
+      initial_time_seconds: Number(r.initial_time_seconds || 600),
+      increment_seconds: Number(r.increment_seconds != null ? r.increment_seconds : 5),
+      time_control_name: getTimeControlPresetName(r.initial_time_seconds || 600, r.increment_seconds != null ? r.increment_seconds : 5),
       registered: Number(r.registered),
       rounds_created: Number(r.rounds_created),
       games_total: Number(r.games_total),
@@ -1044,13 +1118,19 @@ export const generateNextRound = async (req, res, next) => {
          VALUES (?, ?, ?, ?, 'SCHEDULED')`,
         [roundId, boardNo, pair.white, pair.black]
       );
+      const gameId = gameInsert.insertId;
+
       await logAudit({
         actor_user_id: req.user.user_id,
         action: 'CREATE',
         entity: 'GAME',
-        entity_id: gameInsert.insertId,
+        entity_id: gameId,
         details: { round_id: roundId, board_no: boardNo, white_player_id: pair.white, black_player_id: pair.black }
       }, conn);
+
+      // Provision official tournament online room
+      await provisionTournamentRoomForGame(gameId, req.user.user_id, { conn });
+
       boardNo++;
     }
 

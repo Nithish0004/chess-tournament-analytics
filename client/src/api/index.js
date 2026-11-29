@@ -216,6 +216,11 @@ export const getRecentResultsApi = async () => {
   return data;
 };
 
+export const getOrProvisionGameRoomApi = async (gameId) => {
+  const { data } = await api.post(`/games/${gameId}/room`);
+  return data;
+};
+
 // Dashboards
 export const getDashboardApi = async () => {
   const { data } = await api.get('/dashboard');
@@ -273,5 +278,41 @@ export const updateAdminUserStatusApi = async (userId, status) => {
 
 export const getAuditLogApi = async (params = {}) => {
   const { data } = await api.get('/admin/audit-log', { params });
+  return data;
+};
+
+// Online Chess (Casual & Match History)
+export const createCasualRoomApi = async (roomData) => {
+  const { data } = await api.post('/online-chess/rooms', roomData);
+  return data;
+};
+
+export const joinCasualRoomApi = async (roomId, password) => {
+  const { data } = await api.post(`/online-chess/rooms/${encodeURIComponent(roomId)}/join`, { password });
+  return data;
+};
+
+export const getMyRoomsApi = async () => {
+  const { data } = await api.get('/online-chess/rooms/me');
+  return data;
+};
+
+export const getRoomDetailsApi = async (roomId) => {
+  const { data } = await api.get(`/online-chess/rooms/${encodeURIComponent(roomId)}`);
+  return data;
+};
+
+export const getMyCasualMatchesApi = async () => {
+  const { data } = await api.get('/online-chess/matches/me');
+  return data;
+};
+
+export const getCasualMatchDetailsApi = async (matchId) => {
+  const { data } = await api.get(`/online-chess/matches/${encodeURIComponent(matchId)}`);
+  return data;
+};
+
+export const cancelCasualRoomApi = async (roomId) => {
+  const { data } = await api.post(`/online-chess/rooms/${encodeURIComponent(roomId)}/cancel`);
   return data;
 };

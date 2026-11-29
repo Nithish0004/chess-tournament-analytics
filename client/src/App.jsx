@@ -31,8 +31,15 @@ import { AdminUsers } from './pages/AdminUsers';
 import { AuditLog } from './pages/AuditLog';
 import { Forbidden } from './pages/Forbidden';
 import { OnlineMatchRoom } from './pages/OnlineMatchRoom';
+import { CasualLobby } from './pages/CasualLobby';
 
 const getPageMeta = (pathname) => {
+  if (pathname === '/play') {
+    return {
+      title: 'Casual Chess Arena',
+      subtitle: 'Create or join private unrated multiplayer matches with custom time controls',
+    };
+  }
   if (pathname.startsWith('/play/')) {
     return {
       title: 'Online Match',
@@ -358,6 +365,14 @@ function AppContent() {
               element={
                 <ProtectedRoute>
                   <ProfileRedirect />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/play"
+              element={
+                <ProtectedRoute>
+                  <CasualLobby />
                 </ProtectedRoute>
               }
             />

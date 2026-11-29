@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { pool } from '../config/db.js';
 import { checkGameOwnership } from '../middleware/authMiddleware.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { provisionTournamentRoomForGame } from '../services/onlineChessService.js';
 
 export const recordResultSchema = z.object({
   outcome: z.enum(['WHITE', 'BLACK', 'DRAW'], {
@@ -16,6 +17,22 @@ export const recordGameResult = async (req, res, next) => {
   try {
     const isOwner = await checkGameOwnership(req, res, gameId);
     if (!isOwner) return;
+
+    // Check if an online tournament match is currently live/in-progress
+    const [activeOnlineMatches] = await pool.query(
+      `SELECT m.match_id, m.status, r.room_id
+       FROM online_match m
+       JOIN online_room r ON r.room_id = m.room_id
+       WHERE r.game_id = ? AND m.status = 'IN_PROGRESS'`,
+      [gameId]
+    );
+
+    if (activeOnlineMatches.length > 0) {
+      return res.status(409).json({
+        error: 'MATCH_IN_PROGRESS',
+        message: 'An online tournament match is currently in progress for this fixture. Results cannot be manually recorded while active.'
+      });
+    }
 
     // Record result strictly by executing the stored procedure
     await pool.query('CALL record_result(?, ?)', [gameId, outcome]);
@@ -82,8 +99,72 @@ export const getRecentResults = async (req, res, next) => {
   }
 };
 
+export const getOrProvisionGameRoom = async (req, res, next) => {
+  const { id: gameId } = req.params;
+  const gId = Number(gameId);
+
+  try {
+    if (!Number.isInteger(gId) || gId <= 0) {
+      return res.status(400).json({ error: 'Invalid game ID' });
+    }
+
+    const [gameRows] = await pool.query(
+      `SELECT g.game_id, g.round_id, g.board_no, g.white_player_id, g.black_player_id, g.status AS game_status,
+              tr.tournament_id, t.created_by AS tournament_creator_id,
+              wp.name AS white_player_name, bp.name AS black_player_name
+       FROM game g
+       JOIN tournament_round tr ON tr.round_id = g.round_id
+       JOIN tournament t ON t.tournament_id = tr.tournament_id
+       LEFT JOIN player wp ON wp.player_id = g.white_player_id
+       LEFT JOIN player bp ON bp.player_id = g.black_player_id
+       WHERE g.game_id = ?`,
+      [gId]
+    );
+
+    if (gameRows.length === 0) {
+      return res.status(404).json({ error: 'Game not found' });
+    }
+
+    const game = gameRows[0];
+    const user = req.user;
+    const userPlayerId = user.player_id ? Number(user.player_id) : null;
+    const isWhite = userPlayerId && userPlayerId === game.white_player_id;
+    const isBlack = userPlayerId && userPlayerId === game.black_player_id;
+    const isAdmin = user.role === 'ADMIN';
+    const isOrganizer = user.role === 'ORGANIZER' && (Number(user.user_id) === Number(game.tournament_creator_id) || user.approval_status === 'APPROVED');
+
+    if (!isWhite && !isBlack && !isAdmin && !isOrganizer) {
+      return res.status(403).json({
+        error: 'UNAUTHORIZED_TOURNAMENT_PARTICIPANT',
+        message: 'Official tournament matches are private to assigned participants and arbiters.'
+      });
+    }
+
+    const room = await provisionTournamentRoomForGame(gId, user.user_id);
+
+    return res.json({
+      roomId: room.room_id,
+      roomType: 'TOURNAMENT',
+      gameId: gId,
+      status: room.status,
+      whitePlayerId: room.white_player_id,
+      blackPlayerId: room.black_player_id,
+      whitePlayerName: game.white_player_name,
+      blackPlayerName: game.black_player_name,
+      initialTimeSeconds: room.initial_time_seconds,
+      incrementSeconds: room.increment_seconds,
+      isAssignedPlayer: Boolean(isWhite || isBlack),
+      assignedColor: isWhite ? 'w' : isBlack ? 'b' : null,
+      isOverseer: Boolean(!isWhite && !isBlack && (isAdmin || isOrganizer))
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export default {
   recordGameResult,
   getRecentResults,
+  getOrProvisionGameRoom,
   recordResultSchema
 };

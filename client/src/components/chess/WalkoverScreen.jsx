@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
-import { Trophy, ShieldCheck, ShieldX, RotateCcw } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import confetti from 'canvas-confetti';
+import { Trophy, ShieldCheck, ShieldX, RotateCcw, Shield } from 'lucide-react';
 import { soundManager } from '../../utils/chessSound';
 
 /**
@@ -9,6 +10,7 @@ import { soundManager } from '../../utils/chessSound';
  * @param {string} props.roomId
  * @param {string} [props.playerName]
  * @param {boolean} [props.isWinner=true]
+ * @param {boolean} [props.isOverseer=false]
  * @param {string} [props.message]
  * @param {() => void} props.onReturnToEntry
  */
@@ -16,16 +18,40 @@ export const WalkoverScreen = ({
   roomId,
   playerName = 'Player',
   isWinner = true,
+  isOverseer = false,
   message = 'Opponent failed to join within the allowed 60 seconds.',
   onReturnToEntry,
 }) => {
+  const hasFiredConfettiRef = useRef(false);
+
   useEffect(() => {
+    if (isOverseer) {
+      return;
+    }
+
     if (isWinner) {
       soundManager.playVictory();
+
+      // Trigger confetti only once on victory, respecting reduced-motion accessibility
+      if (!hasFiredConfettiRef.current) {
+        hasFiredConfettiRef.current = true;
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        if (!prefersReducedMotion) {
+          confetti({
+            particleCount: 100,
+            spread: 70,
+            origin: { y: 0.6 },
+            colors: ['#E8C27A', '#C6A15B', '#FAF7F2', '#F5D898'],
+          });
+        }
+      }
     } else {
       soundManager.playDefeat();
     }
-  }, [isWinner]);
+  }, [isWinner, isOverseer]);
 
   return (
     <div className="flex-1 flex items-center justify-center p-4">
@@ -42,12 +68,16 @@ export const WalkoverScreen = ({
         {/* Header Icon */}
         <div
           className={`mx-auto w-20 h-20 rounded-full flex items-center justify-center mb-6 shadow-xl border ${
-            isWinner
+            isOverseer
+              ? 'bg-[#1C1C1E] border-[#E8C27A]/40 text-[#E8C27A]'
+              : isWinner
               ? 'bg-[#1C1C1E] border-[#E8C27A]/50 text-[#E8C27A]'
               : 'bg-rose-950/30 border-rose-500/40 text-rose-400'
           }`}
         >
-          {isWinner ? (
+          {isOverseer ? (
+            <Shield className="w-10 h-10 text-[#E8C27A]" />
+          ) : isWinner ? (
             <Trophy className="w-10 h-10 text-[#E8C27A] animate-bounce" />
           ) : (
             <ShieldX className="w-10 h-10 text-rose-400" />
@@ -55,7 +85,11 @@ export const WalkoverScreen = ({
         </div>
 
         <h1 className="font-condensed text-3xl sm:text-4xl font-extrabold tracking-wider text-gold-gradient uppercase mb-2">
-          {isWinner ? 'VICTORY BY WALKOVER' : 'FORFEIT BY ABSENCE'}
+          {isOverseer
+            ? 'WALKOVER RULING'
+            : isWinner
+            ? 'VICTORY BY WALKOVER'
+            : 'FORFEIT BY ABSENCE'}
         </h1>
 
         <p className="text-xs sm:text-sm text-[#A1A1AA] mb-6">
@@ -68,7 +102,7 @@ export const WalkoverScreen = ({
             OFFICIAL TOURNAMENT RULING
           </div>
           <div className="text-lg font-bold font-condensed text-[#FAF7F2] tracking-wider mb-2 uppercase">
-            RESULT: {isWinner ? 'WALKOVER VICTORY AWARDED' : 'WALKOVER FORFEIT RECORDED'}
+            RESULT: {isWinner ? 'WALKOVER VICTORY AWARDED' : isOverseer ? 'WALKOVER VICTORY RECORDED' : 'WALKOVER FORFEIT RECORDED'}
           </div>
           <div className="flex items-center justify-center gap-2 text-xs text-emerald-400 font-medium">
             <ShieldCheck className="w-4 h-4" />

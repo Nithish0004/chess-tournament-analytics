@@ -11,6 +11,7 @@
   "dependencies": {
     "@react-oauth/google": "^0.13.5",
     "axios": "^1.7.9",
+    "canvas-confetti": "^1.9.4",
     "chess.js": "^1.4.0",
     "countries-list": "^3.4.1",
     "lucide-react": "^0.475.0",
